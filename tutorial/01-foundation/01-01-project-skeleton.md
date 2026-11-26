@@ -9,6 +9,7 @@ minutes: 45
 milestone: M1
 depends_on: []
 produces: ["pyproject.toml", "src/servicedesk/config.py", "src/servicedesk/__main__.py"]
+verify: auto
 verifies: "删掉 .venv 后一条 uv sync 能重建并跑通"
 part: null
 updated: "2026-11-17"
@@ -36,7 +37,7 @@ updated: "2026-11-17"
 
 **难度**：★☆☆☆☆ ｜ **预计时长**：45 分钟 ｜ **本节费用**：**¥0**（一次 LLM API 都不调）
 
----
+***
 
 ## 1. 为什么需要它（痛点先行）
 
@@ -64,25 +65,25 @@ ModuleNotFoundError: No module named 'servicedesk'
 
 **这三个事故是同一类问题：它们都在你写第一行业务代码之前就已经决定了。** 工程骨架不是仪式感，它是提前关掉这三个风险开关：
 
-| 事故 | 对应的开关 |
-|---|---|
-| 依赖版本漂移 | `pyproject.toml` 写版本区间 + `uv.lock` 锁精确版本 |
-| `import` 找错地方 | `src` 布局（2.5 讲清原理） |
-| 密钥泄漏 | `.gitignore` 先于第一次 commit 建立 |
+| 事故            | 对应的开关                                    |
+| ------------- | ---------------------------------------- |
+| 依赖版本漂移        | `pyproject.toml` 写版本区间 + `uv.lock` 锁精确版本 |
+| `import` 找错地方 | `src` 布局（2.5 讲清原理）                       |
+| 密钥泄漏          | `.gitignore` 先于第一次 commit 建立             |
 
----
+***
 
 ## 2. 核心概念与架构设计
 
 ### 2.1 一个类比：装修房子
 
-| 工程里的东西 | 类比 | 谁读它 |
-|---|---|---|
-| `pyproject.toml` | **房屋图纸 + 材料清单**（几袋水泥、什么标号） | 人读，也要机器读 |
-| `uv.lock` | **实际采购单**（精确到每颗螺丝的批次） | 机器读 |
-| `.venv/` | **你家实际堆材料的仓库** | Python 解释器读 |
-| `src/servicedesk/` | **房间隔断**（哪间是卧室） | Python 解释器读 |
-| `.env` | **门禁卡**（只给你自己） | 你的程序读 |
+| 工程里的东西             | 类比                         | 谁读它         |
+| ------------------ | -------------------------- | ----------- |
+| `pyproject.toml`   | **房屋图纸 + 材料清单**（几袋水泥、什么标号） | 人读，也要机器读    |
+| `uv.lock`          | **实际采购单**（精确到每颗螺丝的批次）      | 机器读         |
+| `.venv/`           | **你家实际堆材料的仓库**             | Python 解释器读 |
+| `src/servicedesk/` | **房间隔断**（哪间是卧室）            | Python 解释器读 |
+| `.env`             | **门禁卡**（只给你自己）             | 你的程序读       |
 
 > **这个类比在哪失效**：图纸（`pyproject.toml`）改了，房子**不会自动重建**。你必须显式执行 `uv sync` 才会按新图纸重新采购。所以后面你会反复看到"改完 `pyproject.toml` 一定要 `uv sync`"——因为这是唯一需要你手动记住的动作。
 
@@ -161,7 +162,19 @@ servicedesk-agent/
 
 > **边界**：单个脚本、Jupyter notebook、一次性数据分析**不需要**这套布局，平铺更省事。这套约束只在你要交付、要被人用、要长期维护时才值得。
 
----
+### 2.6 这套骨架什么时候不该用
+
+上面那句"边界"值得展开，因为工程规范最容易被执行成仪式——做了很多动作，却没换来任何保障。
+
+**单文件脚本不配。** 八十行的清洗脚本，用 PEP 723 的 `# /// script` 头部声明依赖、`uv run script.py` 跑一次就够。套上 `src` 布局，你多维护六七个文件、一次 `uv sync`、一个构建后端配置，收益是零——因为没有人会 `import` 它。
+
+**Notebook 探索不配。** Jupyter 的 `sys.path` 从启动目录算起，`import` 行为本来就和最终服务不同。此时加 `src` 只能让你多记一件事：现在用的是内核里的包，还是 cwd 里的目录。正确顺序是先用 notebook 把结论跑出来，等它要变成每天定时跑的任务再迁进骨架。
+
+**没有第二端的临时分析不配。** `src` 布局的价值全部来自第 2.5 节那句"本地与 CI 一致"。没有 CI、没有服务器、没有第二个人，这条约束就只剩成本：同事拿到脚本 `python script.py`，撞上 `ModuleNotFoundError`，然后开始怀疑是环境坏了。
+
+**什么时候必须上**：三个月后还要跑、要给别人 `pip install`、要进 CI、多人同时改。四条里最容易被低估的是第一条——"临时"脚本的寿命通常比写它的人预期得长。
+
+***
 
 ## 3. 环境与版本（复制粘贴级）
 
@@ -187,16 +200,16 @@ uv 0.11.31 (b7fdec626 2026-07-21 x86_64-pc-windows-msvc)
 
 ### 3.2 本节验证过的版本组合
 
-| 组件 | 实测版本 | 说明 |
-|---|---|---|
-| uv | `0.11.31` | 低于 0.8 可能不支持 `[dependency-groups]` |
-| Python | `3.12.13` | 由 `uv python pin 3.12` 固定 |
-| pydantic | `2.14.3` | v2 与 v1 API 不兼容，**不要装 v1** |
-| pydantic-settings | `2.16.3` | 负责从 `.env` 读配置 |
-| python-dotenv | `1.2.4` | `.env` 解析的底层实现 |
-| pytest | `8.4.2` | — |
-| pytest-asyncio | `1.5.0` | 本节不用，1.2 起要用 |
-| ruff | `0.17.5` | 代码检查 |
+| 组件                | 实测版本      | 说明                                 |
+| ----------------- | --------- | ---------------------------------- |
+| uv                | `0.11.31` | 低于 0.8 可能不支持 `[dependency-groups]` |
+| Python            | `3.12.13` | 由 `uv python pin 3.12` 固定          |
+| pydantic          | `2.14.3`  | v2 与 v1 API 不兼容，**不要装 v1**         |
+| pydantic-settings | `2.16.3`  | 负责从 `.env` 读配置                     |
+| python-dotenv     | `1.2.4`   | `.env` 解析的底层实现                     |
+| pytest            | `8.4.2`   | —                                  |
+| pytest-asyncio    | `1.5.0`   | 本节不用，1.2 起要用                       |
+| ruff              | `0.17.5`  | 代码检查                               |
 
 > 本节的依赖清单**只含本节真正用到的包**。`structlog`、`tenacity`、`httpx` 会在 1.5 / 1.3 用到时再 `uv add`——那时你会亲手体验一次"改完 pyproject 必须 sync"。
 
@@ -217,7 +230,7 @@ Pinned `.python-version` to `3.12`
 
 此时目录里只有 `pyproject.toml` 和 `.python-version`。接下来 7 个文件全部手写（3.4 给出），不依赖生成器。
 
----
+***
 
 ## 4. 代码实战（5 个代码文件 + 2 个配置文件，全部可直接运行）
 
@@ -478,7 +491,7 @@ Copy-Item .env.example .env
 uv run python -m servicedesk
 ```
 
----
+***
 
 ## 5. 逐块拆解
 
@@ -544,7 +557,7 @@ app_env
   Extra inputs are not permitted [type=extra_forbidden, input_value='dev', input_type=str]
 ```
 
-pytest-asyncio 报错还算是好事。真正麻烦的是**团队协作**：别人在 `.env` 里加了个 `HTTP_PROXY`，你的程序启动就崩，而错误信息指向的是"app_env 不允许"，你会查半天配置字段名。`extra="ignore"` 让未知键被忽略——这符合"配置向前兼容"的工程直觉。
+pytest-asyncio 报错还算是好事。真正麻烦的是**团队协作**：别人在 `.env` 里加了个 `HTTP_PROXY`，你的程序启动就崩，而错误信息指向的是"app\_env 不允许"，你会查半天配置字段名。`extra="ignore"` 让未知键被忽略——这符合"配置向前兼容"的工程直觉。
 
 ### 5.6 为什么入口用 `__main__.py` 而不是根目录 `main.py`
 
@@ -558,7 +571,29 @@ pytest-asyncio 报错还算是好事。真正麻烦的是**团队协作**：别�
 
 `@lru_cache(maxsize=1)` 让它成为进程级单例。**代价**是：测试里改了环境变量后必须 `get_settings.cache_clear()`，否则读到旧值。这个副作用 1.5 会正面处理。
 
----
+### 5.8 安全与成本：第一次 commit 之前
+
+**`.env` 的权限。** 它默认继承父目录的 ACL，同一台机器上其他账户可能读得到。收紧到只有自己：`icacls .env /inheritance:r /grant:r "${env:USERNAME}:(R,W)"`。
+
+**密钥轮换的判断标准**只有一条：这个 key 有没有离开过你的机器（日志、截图、聊天、git 历史）。离开过就当它已公开，立刻在控制台吊销重发，然后只改 `.env` 一行。配置外置的收益正在这里——轮换从"改代码 + 重新部署"降成"改一个文件 + 重启"。
+
+**`.gitignore` 的自检**分三条：`git check-ignore -v .env` 有输出才算规则命中；`git status --short` 里不该出现 `.env`；`git add -A --dry-run` 在真提交前把清单看一眼。另有一种方向相反的错：把 `.env.example` 一起 ignore 掉，新人克隆后没有模板，配置为空又不会崩（默认值兜底），于是他跑去查代码——缺少模板这件事，最终总是以"代码有 bug"的形式被报告回来。
+
+**成本侧**：`uv.lock` 让每次 `uv sync` 都要校验哈希，冷启动几十秒；CI 缓存 uv 的下载目录能压到几秒。但缓存键必须绑定 `uv.lock` 的内容。不绑会怎样：你把 pydantic 升到 2.14.3，CI 缓存命中、跳过安装，跑起来报 `ImportError: cannot import name 'Xxx'`，而本地一切正常。你会先怀疑代码、再怀疑 Python 版本，最后才发现缓存里是旧包。缓存省的是时间，代价是它必须跟着 lock 一起失效。
+
+### 5.9 可观测：自检输出该打印什么
+
+`__main__.py` 那三十行不是装饰，它要回答三个问题。
+
+**跑的是哪个解释器。** 打印 `sys.executable` 和 `sys.version`，把"我以为在用 `.venv`"变成事实。Windows 上 `python` 可能是 Store 的别名 shim、系统 Python 或 `.venv`，三者行为不同，只有路径能区分。
+
+**配置从哪来。** 打印 `app_env`、`llm_base_url`，以及 `.env` 是否真被读到。因为 `.env` 不存在时 pydantic-settings 不报错，它安静地用默认值——你改了公司网关地址、重启服务、请求照样打到公网。
+
+**缺什么。** 必需项缺失要列成清单并以非零退出码结束，而不是打一行 warning 继续跑。`--check` 模式的价值就在这里：三行 `✓ / ✗`、失败退出码 1，能直接塞进 CI 做 preflight。
+
+不做它的代价能算出来：改完 `.env` 没生效，重启十次、每次三十秒，再翻五条日志，十分钟就没了，根因只是"读的不是这份文件"。自检把这段时间压成一眼。
+
+***
 
 ## 6. 「故意改坏它」对照实验
 
@@ -635,7 +670,7 @@ api_key      : 已配置                       ← 改坏后，说谎
 
 **注意：程序没有崩，它只是安静地骗了你。** 这类 bug 在生产里最贵——因为它不报警，只会在真正调用时变成 401、空回答、或莫名其妙的账单。
 
----
+***
 
 ## 7. 验证与预期输出
 
@@ -743,7 +778,7 @@ import OK: 0.1.0
 uv run python -c "from servicedesk.config import Settings; s=Settings(_env_file=None); assert s.app_env in ('dev','test','prod'); print('config OK')"
 ```
 
----
+***
 
 ## 8. 生产环境踩坑实录
 
@@ -882,7 +917,27 @@ git filter-repo --path .env --invert-paths
 
 > ⚠️ 这会重写全部 commit hash，**必须通知所有协作者重新克隆**。个人项目且 key 已吊销的话可以跳过——旧 key 已是废字符串，历史里留着没有实际风险。
 
----
+### 坑 4：`uv sync` 卡在解析阶段，或直接报 401
+
+**现象**
+
+`uv sync` 长时间停在解析依赖直到超时；或者很快失败，报 `401 Unauthorized`、`Failed to fetch`，URL 指向 `pypi.org`。而同一台机器上 `pip install pydantic` 却正常。
+
+**定位方法**
+
+先看它在访问谁：`uv sync -v` 的日志会打印请求的索引 URL。再查 pip 是从哪拿到镜像的：`pip config list` 有输出说明机器或用户级配过 `index-url`，`pip config debug` 会列出它读过的每个配置文件路径。最后看代理：`$env:HTTPS_PROXY` 是否为空，`Test-NetConnection pypi.org -Port 443` 能不能通。
+
+**根因**
+
+两个原因常叠加。一是公司机器在 `pip.ini` 里配了内网镜像，而 uv 不读 pip 的配置——它只看 `UV_INDEX_URL`、`pyproject.toml` 里的 `[tool.uv]` 和命令行参数，于是直连公网，被出口代理拦掉或返回 401。二是流量必须走 HTTP 代理，但只有 pip 配了、环境变量里没有，uv 既不认识镜像也不认识代理。
+
+**修法**（PowerShell，按需组合）
+
+先临时验证镜像指向：`$env:UV_INDEX_URL = "https://mirror.corp.example/simple"`，再执行 `uv sync`；要在单条命令里覆盖就用 `uv sync --index https://mirror.corp.example/simple`。需要代理时先设 `$env:HTTPS_PROXY` 和 `$env:HTTP_PROXY`。确认可行后把这两项写进 `$PROFILE`，别每次手敲。凭据不要明文写进 `pyproject.toml` 再提交：在 `[[tool.uv.index]]` 里只写 `username`，密码走环境变量，或者干脆让内网镜像免认证。
+
+**顺手加固**：CI 里显式指定索引地址。runner 换源时，失败应该表现为"拉不到包"，而不是"静默装到了别的源"。
+
+***
 
 ## 9. 自检与作业
 
@@ -945,7 +1000,7 @@ servicedesk = "servicedesk.__main__:main"
 
 **思考**：两种入口的 `sys.argv[0]` 不同，会不会影响你的 `--check` 实现？如果会，怎么让它在两种入口下都工作？
 
----
+***
 
 ## 10. 本节小结与延伸
 
@@ -957,13 +1012,14 @@ servicedesk = "servicedesk.__main__:main"
 
 **延伸阅读**
 
-- uv 官方文档（项目初始化、依赖组）：https://docs.astral.sh/uv/
-- Python 官方打包指南 `pyproject.toml`：https://packaging.python.org/en/latest/guides/writing-pyproject-toml/
-- `pydantic-settings` 文档（`.env` 读取与校验器）：https://docs.pydantic.dev/latest/concepts/pydantic_settings/
+- uv 官方文档（项目初始化、依赖组）：<https://docs.astral.sh/uv/>
+- Python 官方打包指南 `pyproject.toml`：<https://packaging.python.org/en/latest/guides/writing-pyproject-toml/>
+- `pydantic-settings` 文档（`.env` 读取与校验器）：<https://docs.pydantic.dev/latest/concepts/pydantic_settings/>
 
----
+***
 
 ## 修订记录
 
 - 2026-11-17 初稿（会话内版本，未落盘）
 - 2026-11-17 落地为文件；按实机输出修正 §3 版本表、§6 报错原文、§7 全部输出；移除本节未使用的 `structlog` 依赖，改由 1.5 追加；补充 §5.5 `extra="ignore"` 实测坑与 §8 坑 1（Windows Store 别名）
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §2.6 骨架适用边界、§5.8 安全与成本、§5.9 自检可观测三节，并在 §8 追加坑 4（企业代理与私有 PyPI 导致 `uv sync` 卡住或 401）

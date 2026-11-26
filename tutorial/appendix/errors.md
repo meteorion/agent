@@ -38,6 +38,14 @@
 | 回答里出现 `[C9]`，但资料只有 5 条 | 模型编造引用编号 | 校验编号存在性；编造则整段作废并保留 `raw_answer` | 1.8 |
 | 引用编号对，但引用内容不支持结论 | 模型"顺口引用"，归因失败 | 校验 `quote` 是否为原文子串（§10.2 作业） | 1.8 |
 | 换 embedding 后 `no_evidence` 比例暴涨 | 证据阈值是标定值，换模型/换切分后失效 | 用标定集重算阈值；阈值放配置并记录标定版本 | 1.8 |
+| `uv sync` 卡在解析阶段或直接 401 | 企业代理/私有源只配了 pip，uv 不读 pip 配置 | 设 `UV_INDEX_URL` 或 `uv sync --index`；用 `uv sync -v` 看实际请求 | 1.1 |
+| 主流程返回后仍有协程在跑 | `gather` 不取消兄弟任务，取消也没传进阻塞调用 | 用 `TaskGroup`/`asyncio.timeout`，并在 `finally`/`async with` 清理 | 1.2 |
+| 流式偶发 `JSONDecodeError`，日志看不出哪行坏了 | 按 chunk 而非按行解析，`data:` 行跨了 TCP 分片 | 按行读；记录原始字节与前 80 字再解析 | 1.3 |
+| 单次 30s、重试 3 次，用户等了 90s | 重试与超时相乘，没有总预算 | 用 deadline 包住整个重试循环；超预算直接失败 | 1.5 |
+| `extra_forbidden` 回喂三轮仍失败 | 模型持续多吐字段，重试不收敛 | 最多 2 轮；仍失败则按白名单裁剪后降级解析 | 1.4 |
+| 检索命中半句，答案因果反了 | chunk 边界切断了"如果…则…" | 按标题 + 句子边界切；打印每块首尾 20 字自检 | 1.6 |
+| 换 embedding 模型后召回全乱 | 索引没重建，维度或语义空间与查询不一致 | collection 版本化 + alias 切换；比对模型名与维度 | 1.7 |
+| 引用编号看似有效却指错段落 | 资料增删后 `index_map` 与 prompt 编号错位 | 编号唯一化；单测钉住 `index_map` 与 context 条数一致 | 1.8 |
 | `TypeError: string indices must be integers` | 把 `arguments` 当成 dict 用了，它其实是 JSON 字符串 | 先 `json.loads(arguments)`，且只在 registry 里解析一次 | 2.1 |
 | `TypeError: f() got an unexpected keyword argument` | 模型的参数里多了字段，且没做校验/过滤 | 用 pydantic `model_validate` 兜住（默认忽略多余字段） | 2.1 |
 | `HTTP 400: messages[n] 是 tool 消息，但它前面没有带 tool_calls 的 assistant 消息` | 漏发了 assistant 的 tool_calls，或顺序错了 | 先把 assistant（含 tool_calls）原样 append，再 append tool 消息 | 2.1 |

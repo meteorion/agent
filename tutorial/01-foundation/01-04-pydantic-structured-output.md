@@ -9,6 +9,7 @@ minutes: 75
 milestone: M1
 depends_on: ["1.3"]
 produces: ["src/servicedesk/models/ticket.py"]
+verify: auto
 verifies: "喂多余字段/缺字段的 JSON，给出可读纠错而非崩溃"
 part: null
 updated: "2026-11-17"
@@ -92,9 +93,11 @@ json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
 
 ```python
 priority = data.get("priority", "P2")
-if priority in ("P0", "紧急", "特急"): ...
+if priority in ("P0", "紧急", "特急"):
+    priority = "P0"
 ticket_id = data["ticket_id"]
-if not ticket_id.startswith("T-"): ...
+if not ticket_id.startswith("T-"):
+    raise ValueError(f"工单号不合法: {ticket_id}")
 ```
 
 **每加一个字段，这种胶水代码就长一截，而且没人敢删。** 本节要做的，是把这套东西换成一个声明式的契约。
@@ -176,6 +179,14 @@ Ticket.model_json_schema()
 | 要做工具调用的参数定义 | ✅ 自动生成 schema | ❌ 手写两份会漂移 |
 | 一次性的 demo 脚本 | ⚠️ 有点重 | ✅ |
 | 输出结构每天都在变 | ⚠️ 别硬编码 | ✅ |
+
+### 2.7 边界：什么时候不该用严格模型
+
+`strict=True` 加 `extra="forbid"` 是本节的默认值，但它不是无条件正确。三种情况要主动收手：字段还没定下来（schema 一天一改）、上游契约还没签（对方字段名悬而未决）、模型频繁升级（新版本爱附赠 `note`、`reasoning` 这类自述字段）。这几种场景下，`forbid` 只是把"模型多吐一个字段"变成 400，而不会变成信息。
+
+`extra="ignore"` 的代价要算明白：它买到"能跑"，丢掉的是"多出来的字段这件事"本身。所以退到宽松时至少做两件——把被丢弃的键名记进日志并按 `extra_field_dropped` 计数，下一次迭代把该补的补进 schema、该拒的明确拒掉。否则"宽松"就会变成永久的静默丢失。
+
+安全视角也在这里：`forbid` 是**下游字段注入的最后一道闸**。如果 `Ticket` 序列化后被拼进 SQL 或写进宽表，一个没定义的 `role`、`is_admin` 被原样带下去就是越权。真要走宽松模式，就必须白名单下发（`model_dump(include={"ticket_id", "title"})`），不能把 `extra` 原样放过。
 
 ---
 
@@ -945,6 +956,60 @@ def _flag_coercion(cls, data):
 
 关键路径切 `strict=True`；过渡期用上面的探针统计"强制转换率"，把它当一个**监控指标**看——它涨了，说明你的 prompt 或模型版本变了。
 
+### 坑 4：`extra="forbid"` 不收敛——回喂三轮还在多吐字段
+
+**现象**
+
+某个模型版本开始爱在 JSON 末尾补一句 `"note": "已按您的要求整理"`。日志是一条稳定的循环：第 1 轮 `extra_forbidden`，回喂 `repair_message`，第 2 轮还是它，第 3 轮依旧。重试额度耗光、整条链路失败，而模型每一轮看上去都在"认真修正"。
+
+**定位方法**
+
+每轮打一条结构化日志：`round`、`error_types`、`fields`。连续两轮的 `fields` 完全相同，就说明模型没在修、只是在复述——这时再喂第四轮也不会有任何变化。
+
+**根因**
+
+两个问题叠加。纠错提示只说了"字段 `note` 不被允许"，模型理解成"我漏了某一项"，而不是"不允许出现 schema 之外的任何键"；重试又写成了"失败就再来一次"，没有上限，于是把一次不收敛变成了无限循环。
+
+**修法**
+
+三段收口：轮次硬上限 `max_rounds=2`；第 2 轮仍失败就降级——按白名单裁掉多余键再解析一次，成功打 `degraded` 标记，失败转人工；把"键必须且只能是 schema 里那 11 个"写进 system prompt，别指望模型从一条报错里推断全局规则。
+
+```python
+def degrade_parse(candidate: str) -> Ticket:
+    data = json.loads(candidate)
+    allowed = set(Ticket.model_fields)
+    return Ticket.model_validate({k: v for k, v in data.items() if k in allowed})
+```
+
+**为什么停在 2 轮**：一次校验失败就是一次完整的额外调用——重发全部上下文（按 1200 输入 token 估）加重新生成（按 300 输出 token 估），单次约 1500 token。按 §6.2 的规模（每天 10 万次、5% 需重试），第 2 轮就是 7.5M token/天，放开到第 3 轮直接翻倍。上限定在 2 轮，等于把单请求的最坏成本钉死在 2 倍，超出交给降级——人工看一眼，远比让模型继续猜便宜。
+
+### 坑 5：校验日志既泄露原文，又看不出错在哪
+
+**现象**
+
+排查时打开日志，`logger.error(f"{exc}")` 把 `raw` 整段打了出去——用户手机号、内网 IP、甚至粘贴的密码重置链接全在里面。同时看板上只有一个 `ticket_parse_failed 3200`，没人知道该改 prompt 还是改契约。
+
+**定位方法**
+
+按 `error["type"]` 分桶统计一天的数据：
+
+```powershell
+Get-Content logs/app.jsonl |
+  ConvertFrom-Json |
+  Where-Object { $_.event -eq "ticket_parse_failed" } |
+  Group-Object { ($_.error_types -join ",") } |
+  Sort-Object Count -Descending |
+  Select-Object -First 10 Count, Name
+```
+
+**根因**
+
+两个独立问题被揉成了一个"失败率"。`repair_message` 需要原文，是因为模型要对照着改；日志不需要，但图省事的 `f"{exc}"` 把 `raw` 一起落盘了。指标只留"成功/失败"两个桶，又把四类修复动作压成了同一个数。
+
+**修法**
+
+日志只打 `stage`、错误类型、字段路径，`raw` 只留前 40 字加总长度，手机号与邮箱用正则换成 `<redacted>`。指标按 `missing / type / format / extra` 四桶上报，任一类环比翻倍就报警：`missing` 涨说明 prompt 里的字段说明被删了，`extra` 涨说明模型版本换了，`format` 涨说明约束没写进 `description`。**分桶的价值在于它直接指向动作，而总失败率只会告诉你"今天不太顺"。**
+
 ---
 
 ## 9. 自检与作业
@@ -987,7 +1052,7 @@ async def load_ticket_with_retry(
     *,
     max_rounds: int = 2,
 ) -> Ticket:
-    ...
+    raise NotImplementedError("按下面 4 步实现")
 ```
 
 1. 第 1 轮：调 `client.chat(messages)`，用 `load_ticket()` 解析。
@@ -1052,3 +1117,4 @@ class Ticket(BaseModel):
 - 2026-11-17 初稿：8 个案例与 13 个测试全部实机运行，§7 为真实输出
 - 2026-11-17 修正：`repair_message` 对 `missing` 类型不再打印整个对象（改为"（未提供）"）；去掉 pydantic 自动加的 `Value error, ` 前缀；demo 的成功/失败计数改为动态统计
 - 2026-11-17 补充：§6.1 正则截断、§6.2 错误信息长度（612 vs 279）均为实测数据
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §2.7 严格模型适用边界、§8 坑 4 不收敛与 2 轮预算、坑 5 日志脱敏与按错误类型分桶

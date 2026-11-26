@@ -1,7 +1,8 @@
 # 学习路径：两种读法，一套材料
 
-> 37 节、5 个阶段、约 **3,900 分钟**（65 小时）的完整工程课。
+> 37 节、5 个阶段、约 **3,400 分钟**（57 小时）的完整工程课。
 > 你可以按**新手顺序**从头读，也可以按**问题**直接跳。
+> 按目标选路线（求职速通 / 生产完整）见 [总目录的两条学习路线](00-index.md#两条学习路线)；本页只解决"怎么读"。
 
 ## 一、先确认你要哪种读法
 
@@ -18,7 +19,7 @@
 
 ## 路径 A：线性通关
 
-### 阶段一 · 基础（约 1,000 分钟）
+### 阶段一 · 基础（约 640 分钟）
 
 目标是**让一个 Agent 真的能跑**。
 
@@ -27,13 +28,13 @@
 | [1.1 工程骨架](01-foundation/01-01-project-skeleton.md) | 目录、pyproject、可运行的入口 |
 | [1.2 async 模型](01-foundation/01-02-async-model.md) | 为什么 Agent 必须异步 |
 | [1.3 亲手发请求](01-foundation/01-03-raw-llm-request.md) | 不借 SDK，看清 HTTP 细节 |
-| [1.4 结构化输出](01-foundation/01-04-structured-output.md) | pydantic 校验与重试 |
-| [1.5 重试与错误分层](01-foundation/01-05-error-taxonomy.md) | 可重试 / 需人工 / 致命 |
-| [1.6 工具调用](01-foundation/01-06-tool-calling.md) | 工具注册表与 schema |
-| [1.7 RAG](01-foundation/01-07-rag-basics.md) | 切分、嵌入、检索、重排 |
-| [1.8 评测意识](01-foundation/01-08-eval-minded.md) | 证据门与引用校验 |
+| [1.4 结构化输出](01-foundation/01-04-pydantic-structured-output.md) | pydantic 校验与重试 |
+| [1.5 韧性客户端](01-foundation/01-05-resilient-client.md) | 超时、重试与异常分层 |
+| [1.6 RAG 切分](01-foundation/01-06-rag-splitting.md) | 把文档切成检索友好的块 |
+| [1.7 RAG 检索](01-foundation/01-07-rag-embedding-retrieval.md) | embedding、向量库、检索与 rerank |
+| [1.8 RAG 引用](01-foundation/01-08-rag-prompt-citations.md) | prompt 拼装、引用与压幻觉 |
 
-### 阶段二 · 协议（约 720 分钟）
+### 阶段二 · 协议（约 665 分钟）
 
 目标是**把工具变成可复用的服务**。
 
@@ -47,7 +48,7 @@
 | [2.6 MRTR + OAuth](02-protocol/02-06-mcp-mrtr-oauth.md) | 缺信息 vs 缺权限 |
 | [2.7 接回 Agent（M2）](02-protocol/02-07-mcp-adapters-bridge.md) | 真实适配器 + 命名空间 + 白名单 |
 
-### 阶段三 · 编排（约 675 分钟）
+### 阶段三 · 编排（约 645 分钟）
 
 目标是**把流程变成图**。
 
@@ -61,7 +62,7 @@
 | [3.6 流式与追踪](03-graph/03-06-streaming-tracing.md) | 15 秒任务的首条进度 |
 | [3.7 子图与 M3](03-graph/03-07-subgraph-main-graph.md) | 子图拆分 + 验收 |
 
-### 阶段四 · 多 Agent（约 760 分钟）
+### 阶段四 · 多 Agent（约 650 分钟）
 
 目标是**先量再拆**。
 
@@ -75,7 +76,7 @@
 | [4.6 上下文污染](04-multi-agent/04-06-context-pollution.md) | 四种污染与四种解法 |
 | [4.7 长对话压测（M4）](04-multi-agent/04-07-soak-test.md) | 50 轮后的成本与保留率 |
 
-### 阶段五 · 上线（约 750 分钟）
+### 阶段五 · 上线（约 800 分钟）
 
 目标是**从"能跑"到"敢上"**。
 
@@ -102,14 +103,14 @@
 | 上下文里混进别人的信息 | [4.6 上下文污染](04-multi-agent/04-06-context-pollution.md) |
 | 多轮之后忘掉关键约束 | [4.4 短期记忆](04-multi-agent/04-04-short-term-memory.md) |
 | 上下文太长、成本太高 | [4.7 长对话压测](04-multi-agent/04-07-soak-test.md) |
-| 编造了资料里没有的内容 | [1.8 评测意识](01-foundation/01-08-eval-minded.md) + [5.2](05-eval-ops/05-02-ragas-eval.md) |
+| 编造了资料里没有的内容 | [1.8 RAG 引用](01-foundation/01-08-rag-prompt-citations.md) + [5.2](05-eval-ops/05-02-ragas-eval.md) |
 
 ### "我的 Agent 行为不对"
 
 | 症状 | 去这里 |
 |---|---|
 | 工具选错 / 该调没调 | [5.3 行为与安全](05-eval-ops/05-03-deepeval-agent.md) |
-| 越权执行（没审批就干） | [2.6 MRTR + OAuth](02-protocol/02-06-mrtr-oauth.md) + [3.5 审批](03-graph/03-05-human-approval-interrupt.md) |
+| 越权执行（没审批就干） | [2.6 MRTR + OAuth](02-protocol/02-06-mcp-mrtr-oauth.md) + [3.5 审批](03-graph/03-05-human-approval-interrupt.md) |
 | 被提示词注入带走 | [5.6 护栏](05-eval-ops/05-06-guardrails.md) |
 | 泄漏别人的信息 | [5.3](05-eval-ops/05-03-deepeval-agent.md) + [5.6](05-eval-ops/05-06-guardrails.md) |
 

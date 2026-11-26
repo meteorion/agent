@@ -9,6 +9,7 @@ minutes: 90
 milestone: M1
 depends_on: ["1.3"]
 produces: ["llm/client.py"]
+verify: auto
 verifies: "断网与错 key 两种情形，分别看到「重试 3 次后报可读错误」和「立即失败」"
 part: null
 updated: "2026-11-17"
@@ -161,6 +162,19 @@ httpx.AsyncClient   ← 连接池、超时
 | 查询类（问一句答一句） | ✅ 安全 | 重试不改变系统状态 |
 | 生成类（写文件、发消息） | ⚠️ 需要幂等键 | 否则重试会重复执行 |
 | 扣款、下单、删数据 | ❌ 除非有幂等保证 | 见 §8 坑 2 |
+
+### 2.7 为什么"重试一次已成功的副作用"比失败更糟
+
+2.6 的表格只说了"写操作要小心"，没交代代价的量级。失败是**可观测**的：用户没收到确认会回来问，你能顺着日志查。副作用重复执行却是**静默**的——调用方拿到 200，以为成功了一次，实际库里已经躺着三行一样的记录。等你从投诉里发现，中间可能已多发十几条通知、多扣几笔钱，而这些都不会在监控上冒尖。
+
+四类情况必须从自动重试里摘干净：
+
+- **非幂等写**：建工单、发短信、推审批。没有幂等键，就只有一次机会。
+- **用户主动取消**：`asyncio.CancelledError` 不是故障，重试等于把用户关掉的请求又偷偷拉起来。
+- **401/403**：key 或权限坏了，重试只会把"该叫人"拖成"多等两秒再说"。
+- **参数校验失败**（400/422）：请求体本身不合法，重试就是拿同一个坏请求再打一遍。
+
+判定口径只有一句：**这次重试会不会改变对系统状态的影响**。会变的（再扣一次款）不许自动重试；不会变的（再问一次天气）才交给客户端。写操作非要重试，先有幂等键，再谈次数。
 
 ---
 
@@ -331,7 +345,7 @@ def bind_request_context(**fields: object) -> None:
 
     典型用法：
         bind_request_context(trace_id="abc123", user_id="u-9")
-        ...
+        handle_request()
         clear_request_context()   # 请求结束务必清掉，否则会串到下一个请求
     """
     structlog.contextvars.bind_contextvars(**fields)
@@ -736,6 +750,44 @@ assert 0.5 * exponential <= delay <= exponential
 
 **没有账本的客户端，等于闭着眼睛开车。** 阶段五会把它接到真实的 metrics。
 
+### 5.8 重试的成本是乘法，不是加法
+
+账本把 `calls` 和 `attempts` 分开记，就是为了算这笔账：**费用跟着 `attempts` 走，不跟 `calls` 走**。一次最终成功、但重试两回的调用，用户多付等待，你多付 token——前两次 429 没吐内容，第三次照样要重发整套 prompt。
+
+粗略口径：
+
+```
+重试成本 ≈ 正常成本 × (1 + 重试率 × 平均重试次数)
+```
+
+重试率 30%、平均重 2 次，成本就是 ×1.6。百万次调用、单次 0.01 元，多花 6000 元，却没换来任何新产出。
+
+所以监控里要有熔断线：重试率**持续 5 分钟高于 20%** 就告警，**高于 50%** 直接短路（5.7 的熔断器会正经做）。别等账单出来才明白，"自动恢复"一直在替你烧钱。
+
+### 5.9 异常分层时，哪一层负责脱敏
+
+`LLMError` 的 message 常带着服务端原始响应，有些网关会把**整个请求体**回显进错误里，而里面可能有用户工单内容、手机号，甚至你拼进去的 Authorization。`translate()` 若直接把 `str(exc)` 塞进 `reason`，这条异常就顺着日志写进采集系统，脱敏再没机会。
+
+分工要写死在分层里：
+
+- **最靠近网络的 `RawLLMClient`** 负责截断：只保留状态码和响应前 200 个字符，不把整段 body 往上抛。
+- **`translate()`** 负责抹凭据：把 `Bearer <token>`、`sk-` 开头的串统一替换成 `<redacted>`，再拼进 `reason`。
+- **日志渲染层**兜底：在 `structlog` 的 processor 里，对 `request_body`、`api_key` 这类键一律打成 `***`。
+
+**没有这一层会怎样**：凌晨出故障，值班的人第一反应是把错误日志贴进群里求助——完整 key 就躺在几十个聊天窗口里，等发现只能吊销重发。
+
+### 5.10 重试率突然升高，先查什么
+
+`attempts`、`retries`、`retry_rate`（即 `retries / calls`）、`cost_cny` 这四个数，应该做成一条随时间走的曲线，而不是进程退出时打一次。前两个看规模，后两个看趋势。
+
+**重试率从 2% 跳到 40% 时，排查顺序是固定的**：
+
+1. 先看 `reason` 分布。集中在 429 → 是你的配额或并发问题，降并发或申请提额；集中在 5xx → 是上游故障，等它恢复，同时确认退避确实生效。
+2. 再看是不是只有某一类请求在重试。如果全是 400/401 却仍在重试，那是分类表写错了（见坑 1）。
+3. 最后看 `retries` 涨而 `cost` 不涨——多半请求没到计费点，网络层先断了。
+
+**没有这条曲线会怎样**：你只会在月底账单上看到费用翻倍，然后归因于"业务量涨了"，真正的问题是上游某模型连续三天 503，每次都被默默重试两遍。
+
 ---
 
 ## 6. 「故意改坏它」对照实验
@@ -889,12 +941,12 @@ print(client.stats.as_dict())   # retries 接近 attempts 就是重试风暴
 
 ```diff
 - if 400 <= status < 500:
--     return RetryableError(...)
+-     return RetryableError(f"HTTP {status}")
 + if status in RETRYABLE_STATUS:      # 白名单，不是黑名单
-+     return RetryableError(...)
++     return RetryableError(f"HTTP {status}")
 + if status in NEEDS_HUMAN_STATUS:
-+     return NeedsHumanError(...)
-+ return FatalError(...)
++     return NeedsHumanError(f"HTTP {status}", hint=_hint_for_status(status))
++ return FatalError(f"HTTP {status}")
 ```
 
 **用白名单而不是黑名单**：新出现的状态码（比如某个网关自创的 4xx）默认落入 `FatalError`，不会意外引发重试风暴。
@@ -969,6 +1021,41 @@ class RetryableError(AgentError):
         super().__init__(reason)
         self.cause = cause
 ```
+
+### 坑 4：超时与重试相乘，30 秒被放大成 90 秒
+
+**现象**
+
+客服反馈"发消息转圈转了一分半"。翻日志，`llm_retry` 都正常，最后一次也成功了，但同一个 `trace_id` 从进入到返回差了 91 秒。用户早在第 12 秒就关掉页面走了。
+
+**定位方法**
+
+把单次超时和最大尝试次数相乘，再对日志首尾两条的时间戳算差值。假设单次超时 30 秒、`max_attempts=3`，30 × 3 = 90，和实测 91 秒对得上，问题就锁定：瓶颈不是某一次慢，而是三次"各自合法"的超时叠在一起。
+
+**根因**
+
+超时配在 `RawLLMClient` 的 `httpx.Timeout` 上，重试循环在外层。于是每次尝试都享有完整的 30 秒，三次叠起来就是总延迟。**重试不能让单次更快，只会把最坏情况从加法变成乘法。**
+
+预算要倒着算：
+
+```
+总预算 ≥ 单次超时 × 最大尝试次数 + 退避总和
+10s ≥ 3s × 3 + 1s
+```
+
+先问"用户能等多久"，再倒推单次超时和次数，而不是两个参数各拍一个值。
+
+**修法**
+
+给整个重试循环套一个 deadline，预算耗尽就直接放弃，别让第三次尝试开始：
+
+```python
+async def chat(self, messages: list[Message], *, budget_s: float = 8.0) -> ChatResult:
+    async with asyncio.timeout(budget_s):
+        return await self._chat_with_retry(messages)
+```
+
+`_chat_with_retry` 就是现在这段 for 循环原样搬进去。`asyncio.timeout` 预算用完时取消内部任务并抛 `TimeoutError`，翻译成 `RetryableError("总预算耗尽")` 给上层——**这也是可观测信号：它变多说明上游变慢，不是用户变多**。顺手把单次超时和 `max_attempts` 一起调小，两者配套，改一个必须看另一个。
 
 ---
 
@@ -1052,3 +1139,4 @@ class RetryableError(AgentError):
 - 2026-11-17 修正：`RetryableError` 增加 `base_reason`，解决日志里出现「（已尝试 1 次）（已尝试 3 次）」的重复拼接；`translate()` 不再重复加 `HTTP {status}:` 前缀
 - 2026-11-17 修正：`configure_logging` 静音 httpx/httpcore 的逐请求日志；mock 的响应写入捕获 `ConnectionError`，消除客户端超时中断时的 stderr 堆栈
 - 2026-11-17 补充：§6 两个实验为实测数据（抖动分布 1000 个唯一值；401 重试使等待从 0.04s 涨到 0.56s 且异常类型降级）
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §2.7 不重试边界与"副作用重复执行"反例、§5.8–5.10 的成本/脱敏/可观测三视角、§8 坑 4 超时×重试的延迟预算与 `asyncio.timeout` 修法

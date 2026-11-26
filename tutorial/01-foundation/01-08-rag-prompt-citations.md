@@ -9,6 +9,7 @@ minutes: 90
 milestone: M1
 depends_on: ["1.7"]
 produces: ["rag/answer.py", "scripts/ask.py"]
+verify: auto
 verifies: "问一个知识库里没有的问题，模型明确说「查不到」而不是编"
 part: null
 updated: "2026-11-17"
@@ -161,6 +162,19 @@ RagResult（answer + citations + grounded + evidence_score + cost）
 | 创意写作、头脑风暴 | ❌ 强约束引用会扼杀发挥 |
 | 知识库很小（< 20 块） | ⚠️ 可以直接全塞，不必检索 |
 
+### 2.6 边界：引用校验管不了什么
+
+先把职责说窄：**`validate_citations` 只回答"编号是否存在"，不回答"编号是否真的支持结论"。**
+
+它拦得住最低级的伪造——模型凭空写 `[C9]`，而资料只有 5 条。它拦不住的是"形式完全合规"的错：
+
+1. **结论过度概括**：资料写"附件上限 25 MB"，模型答"单封邮件可以发 50 MB，附件上限 25 MB [C1]"。编号真、出处真，只有前半句是编的。
+2. **引用只覆盖半句**：回答由两句组成，只有第二句标了 `[C1]`，第一句其实来自模型常识。
+
+反例很具体：只做编号存在性校验时，第 1 种在线上畅通无阻——`grounded=True`、`dropped=[]`、费用照付，只有用户投诉才会暴露。**这正是 §10.2 要把 `quote` 做成 `hit.text` 子串校验的原因：它至少能证明"这段话确实出现在被引用的块里"。**
+
+所以这道闸门是"下限保护"，不是"正确性证明"。上线后人工抽检可以少（比如每天 20 条），但不能没有。
+
 ---
 
 ## 3. 环境与版本
@@ -295,7 +309,9 @@ def parse_answer(raw: str) -> AnswerPayload:
             dropped_citations=dropped,
             rejected=True,
             raw_answer=payload.answer,       # 对内：原文留档，供审计
-            ...
+            hit_ids=[hit.chunk_id for hit in ranked],
+            evidence_score=evidence,
+            cost_cny=call.cost_cny,
         )
 ```
 
@@ -335,7 +351,15 @@ blocks.append(f"[C{position}] doc={hit.doc_id} § {path}\n{hit.text.strip()}")
 ```python
     except AnswerParseError as exc:
         log.warning("answer_parse_failed", detail=exc.detail)
-        return RagResult(answer=call.text.strip(), grounded=False, parse_ok=False, ...)
+        return RagResult(
+            question=question,
+            answer=call.text.strip(),
+            hit_ids=[hit.chunk_id for hit in ranked],
+            grounded=False,
+            parse_ok=False,
+            evidence_score=evidence,
+            cost_cny=call.cost_cny,
+        )
 ```
 
 模型偶尔会输出自然语言而不是 JSON。这时有两条路：
@@ -364,9 +388,15 @@ blocks.append(f"[C{position}] doc={hit.doc_id} § {path}\n{hit.text.strip()}")
 ### 5.5 `extra_instruction` 为什么只进 prompt、不进检索
 
 ```python
-async def answer_question(..., extra_instruction: str = "") -> RagResult:
-    ...
-    messages = build_messages(question, context, extra_instruction=extra_instruction)
+def build_messages(
+    question: str, context: str, *, extra_instruction: str = ""
+) -> list[dict[str, str]]:
+    suffix = f"\n\n【附加要求】\n{extra_instruction}" if extra_instruction else ""
+    user = f"【资料】\n{context}\n\n【问题】\n{question}{suffix}"
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user},
+    ]
 ```
 
 这个参数是给"附加要求"用的（语气、语言、格式）。它**不参与检索**，因为检索看的是"用户到底在问什么"。
@@ -386,6 +416,41 @@ REJECTED_ANSWER = "资料中未能确认该问题的答案。为避免误导，�
 - 后者说明**模型在乱编**（该改 prompt 或换模型）
 
 **同一句话会让这两种问题永远混在一起。**
+
+### 5.7 成本：闸门 1 省下的是整次生成
+
+闸门 1 在 `if evidence < rerank_min_score` 处直接 `return`，**发生在 `client.chat()` 之前**。所以它省的不是"少几个 token"，而是**整整一次生成**：输入、输出、失败重试、并发槽位，全都不发生。
+
+口径一行：
+
+> 每天省下的钱 ≈ 日请求量 × 被闸门 1 拦下的占比 × 单次生成均价
+
+按本节单价 ¥0.000165 算，日请求 10 万、拦下 30%，一天省 `100000 × 0.3 × 0.000165 ≈ ¥4.95`，一个月约 ¥148。不多，但它是**零风险收益**：这些请求本来就答不对，放过去只会得到一段无关回答（§6.2 的实测），用户还得再问一遍，等于花两次钱。
+
+别混账：**闸门 2 一分钱也省不了**（模型已经调完），它省的是"错误回答带来的信任损失"，属于另一本账。
+
+### 5.8 安全：PII 会从两条路漏出去
+
+第一条最容易被忽略：**用户问题会被原样拼进 prompt，发给第三方模型服务**。员工问"我的工号 A12345、邮箱 lisi@corp.com 登不上 VPN"，工号和邮箱就完整出了公司边界。多数 To B 合同里，这类数据出域要单独报备。
+
+第二条在自己家里：本节两行日志分别把 `question` 原文和 `payload.answer[:120]` 写进了日志。日志权限通常比业务库松、留存更久、还会被采集到集中平台，等于把 PII 复制到最难管控的地方。
+
+处置分两头：
+
+- **进 prompt 前**：邮箱、手机号、工号用正则换成 `<EMAIL>` 这类占位符，遮罩后的版本才用于检索和拼 prompt。
+- **进日志前**：`question` 只记长度或哈希；`raw_answer` 落库前做同一套遮罩，另存 `raw_answer_sha256` 证明存档没被改过。
+
+这样审计仍能复核"当时模型说了什么"，合规却拿不到明文 PII。**两件事能同时满足，前提是写日志那一行就想清楚，而不是出事后回去洗数据。**
+
+### 5.9 可观测：三个指标，异常时先查什么
+
+这三个数从上线第一天就该画在同一个面板上，因为它们的异常指向完全不同的地方。
+
+**`no_evidence` 比例**（闸门 1 命中率）。突然升高，先查知识库：新文档是不是没入库、索引是不是忘了重建（库内 `count` 没变就该怀疑）；知识库没问题，再查 rerank 阈值是否被改（§9 坑 3）。它长期贴着 0 也不是好事——阈值可能被调成了 0，或者闸门根本没走到。
+
+**`dropped_citations` 数**（被丢弃的引用条数）。大于 0 就是模型在编编号。持续增长时，先看 prompt 有没有被动过（比如有人加了"请尽量多标来源"），再对账 `index_map` 与资料条数（§9 坑 4）——编号错位会让合法编号指向错误段落。
+
+**`rejected` 率**（整段作废率）。升高先确认是否换了模型，新模型更容易"自信地编"；模型没换，再查 `top_k` 是否被调小——资料给得少，模型更容易硬凑。它和 `no_evidence` 是一对反向指标：闸门 1 太松，`rejected` 升；太紧，`no_evidence` 升。两个一起看，才知道阈值该往哪挪。
 
 ---
 
@@ -601,7 +666,8 @@ if cited.quote and cited.quote not in hit.text:
 **定位方法**
 
 ```python
-print(f"evidence_score 分布: p50={...} p90={...}")
+scores = [r.evidence_score for r in results]
+print(f"evidence_score 分布: p50={statistics.median(scores):.3f} p90={statistics.quantiles(scores, n=10)[8]:.3f}")
 ```
 
 对比换模型前后的分布——会看到整体右移或左移。
@@ -620,6 +686,45 @@ rag_min_rerank_score: float = 0.15
 ```
 
 **顺手加固**：每次换模型/换切分参数，跑一遍标定集（20 条有答案 + 20 条没答案），重算阈值。这件事阶段五会自动化。
+
+### 坑 4：`index_map` 与 prompt 里的编号错位
+
+**现象**
+
+为了让重复查询快一点，把 `index_map` 按 `top_k` 做了缓存。某次 `top_k` 从 5 调到 6，`context` 重新拼了 6 条，`index_map` 还是旧的 5 条。回答引用 `[C3]`：编号存在、`grounded=True`、`quote` 也真在某个块里，但页面上 `[C3]` 展开的出处是另一篇文档。**引用看似有效，实际指错段落**——这类错在 §6.1 的"编号不存在"之外，闸门 2 完全看不见。
+
+**定位方法**
+
+日志里同时打编号上界与块数，两者不等就是错位：
+
+```python
+log.info("context_index_check", max_index=max(index_map), blocks=len(hits), ids=[h.chunk_id for h in hits])
+```
+
+再拿 prompt 里已带的 `doc=` 与 `index_map[n].doc_id` 逐条对账。用单测钉死映射关系：
+
+```python
+def test_index_map_matches_context() -> None:
+    context, index_map = build_context(hits)
+    assert set(index_map) == set(range(1, len(hits) + 1))
+    assert index_map[1].chunk_id == hits[0].chunk_id
+    assert "[C1]" in context
+    assert f"[C{len(hits) + 1}]" not in context
+```
+
+```powershell
+uv run pytest tests/test_rag_answer.py -k index_map -v
+```
+
+**根因**
+
+编号和映射不是同一次构造的产物。`build_context` 本来是"拼文本 + 建映射"一次返回的强绑定，一旦被缓存、拆开或跨请求复用，`[Cn]` 与 `index_map[n]` 就各自漂移。更麻烦的是它**不报错**：`validate_citations` 只查 key 存在，而 key 永远存在。
+
+**修法**
+
+编号唯一化：全链路只允许 `build_context` 里那一个循环产生 `[Cn]`，其他位置一律复用它的返回值，不再重新 `enumerate`。`index_map` 以 `index → chunk_id` 的形式随 `RagResult` 落库，事后能直接对账"当时第 3 条是谁"。
+
+**顺手加固**：缓存检索结果时把 `index_map` 和语料版本号绑在一起，版本一变整块失效，避免"新资料配旧映射"。
 
 ---
 
@@ -709,3 +814,4 @@ rag_min_rerank_score: float = 0.15
 - 2026-11-17 修正：证据闸门从"向量分 0.30"改为"rerank 分 0.15"——实测向量分无法区分可答与不可答（0.217 vs 0.227），rerank 分可分（≥0.22 vs ≤0.10）
 - 2026-11-17 修正：模型编造引用时改为**整段回答作废**并保留 `raw_answer`，而不是只丢弃引用（原实现会在答案里残留 `[C9]` 字样）
 - 2026-11-17 修正：`#hallucinate` 标记改为 `extra_instruction` 只进 prompt，不进检索（否则会稀释 rerank 分，连闸门 1 都过不了）
+- 2026-11-26 按 v3 提示词补齐 L2 深度：补引用校验边界、闸门 1 成本口径、PII 两条泄漏路径与三个可观测指标，并新增 `index_map` 编号错位踩坑（坑 4）

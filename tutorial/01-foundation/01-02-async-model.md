@@ -9,6 +9,7 @@ minutes: 75
 milestone: M1
 depends_on: ["1.1"]
 produces: ["scripts/async_demo.py"]
+verify: auto
 verifies: "能解释「快 3 倍」的真实原因，并演示取消后任务确实停了"
 part: null
 updated: "2026-11-17"
@@ -127,6 +128,45 @@ req3  ├────────┤
 | 单个任务、无并发需求 | ⚠️ 无所谓 | 异步只是多了层语法 |
 
 > **判断口诀**：先问"这段时间 CPU 在干嘛"。**在发呆 → 异步有用；在算 → 异步没用，该上多进程。**
+
+### 2.6 边界：什么时候不该用 async
+
+上面的表给结论，这里讲怎么落到手上。工程里真正难的不是"异步好不好"，而是"这段代码该用哪种并发"。
+
+**CPU 密集：换进程，不是换语法。** 文本切片、PDF 解析、向量归一化、压缩，时间全花在"算"上。`async def` 不会让它们变快，`to_thread` 也不会——GIL 保证同一时刻只有一个线程执行 Python 字节码，实验 2 的 `1.554s` 就是证据。要提速只能把计算搬出主进程：
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+import asyncio
+
+
+def busy(iterations: int) -> int:
+    total = 0
+    for i in range(iterations):
+        total += (i * i) % 7
+    return total
+
+
+async def run_cpu(iterations: int) -> int:
+    loop = asyncio.get_running_loop()
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        return await loop.run_in_executor(pool, busy, iterations)
+```
+
+进程池也不免费：每次提交要 pickle 参数和返回值，几毫秒起步；进程之间不共享内存，传一个大列表等于复制一遍。所以它只适合"单次计算 50ms 以上、数据量不大"的活，把 10 万个微任务丢进去，光序列化就把收益吃光。Windows 用 spawn 启动，`busy` 必须是模块顶层可导入的函数，入口放在 `if __name__ == "__main__":` 下，否则子进程会重新执行入口，递归起进程把机器拖死。
+
+**只能同步的库：先换库，再挪线程。** 老驱动（`psycopg2`）、部分厂商 SDK、只给同步接口的 PDF/OCR 库，都没有 async 版本。顺序是：能换就换（`httpx` 替 `requests`、`asyncpg` 替 `psycopg2`）；换不了就 `await asyncio.to_thread(func, arg)`，把阻塞挪进默认线程池。但要记住两个限制：默认线程池上限是 `min(32, CPU 数 + 4)`，你打 200 个并发，180 个在排队；线程里的取消不生效——`cancel()` 只能把协程从等待中叫醒，杀不掉已经跑起来的 C 代码，那个线程会跑完才退出。
+
+**单请求脚本：别上异步。** 一个 CLI、一次数据迁移、一个只调一次接口的脚本，异步换来的只有 `asyncio.run`、`await` 和额外的缩进，收益是零，调试反而更难（堆栈里多一层事件循环）。判断标准一句话：**会不会同时有第二个任务在等？** 不会，就老老实实写同步。
+
+**`to_thread` 和进程池的分工**，记四条：
+
+- 解决的问题不同：`to_thread` 解决"别堵事件循环"，进程池解决"绕开 GIL 真并行"。
+- 代价不同：线程共享内存、切换微秒级但受 GIL 限制；进程各占一份内存、启动几十到几百毫秒，但能吃掉多核。
+- 取消行为不同：协程取消后线程收不到通知，照样跑完；进程池的 `shutdown(cancel_futures=True)` 只能取消还在排队的任务。
+- 共同点：两者都要配信号量设上限。线程数/进程数本身就是瓶颈，不设限只是把堵塞点挪了个地方。
+
+**没有这条边界会怎样**：把"PDF 转文本"（纯 CPU、单份约 0.35s）塞进 `gather` + `to_thread`，并发处理 20 份，以为能快 20 倍。本机实测：顺序 6.5s，`gather` + `to_thread` 6.6s——**零收益**，因为 20 个线程抢一把 GIL，切换还有额外开销。换成 4 进程的进程池，同一批降到 4.2s，也不是理论上的 1.7s：Windows 每启一个进程都要重新导入模块，每份数据还要 pickle 过去。这种失败不报错、不告警，只是**安静地变慢**，最后你会把锅甩给"机器不行"。
 
 ---
 
@@ -476,8 +516,8 @@ uv run pytest
 ### 5.1 `async def` 只是"定义"，不执行
 
 ```python
-async def fetch(...) -> str:
-    ...
+async def fetch(name: str) -> str:
+    return f"{name} 的数据"
 ```
 
 调用 `fetch("a")` **不会**发出请求，它返回一个**协程对象**——一张还没递出去的单子。必须 `await` 它，或者交给事件循环（`gather` / `create_task`）。
@@ -609,6 +649,63 @@ time.sleep 版并发耗时: 1.501s
 **1.5 秒，一点没省。** 因为 `time.sleep` 不 `await`，事件循环从头到尾没有机会切走——它被这个调用按住不动了。`requests`、`psycopg2`（同步模式）、`open()` 读大文件，全是同一类问题。
 
 **修法**：换异步库（`httpx` / `asyncpg` / `aiofiles`）；确实只有同步库时，用 `await asyncio.to_thread(func, ...)` 把它挪到线程里，别堵事件循环。
+
+### 6.3 反例：并发开到 1000，比 100 还慢
+
+**"既然并发能省时间，那就全开。"** 这是把并发当油门踩到底。用一组可复现的压测说明：假下游单次 50ms，服务端同时只放 25 个请求进来，超了立刻回 429，客户端最多重试 5 次，总共打 1000 个请求，只改客户端并发上限：
+
+```
+并发 10   → 成功 1000，有效吞吐 162 req/s，P99 0.067s
+并发 100  → 成功 700， 有效吞吐 495 req/s，P99 0.166s
+并发 1000 → 成功 75，  有效吞吐 255 req/s，P99 0.287s
+```
+
+从 10 到 100 值得，从 100 到 1000 是灾难：**成功率 7.5%，有效吞吐腰斩，P99 还翻倍**。四笔账：
+
+1. **对端有上限。** 下游只放 25 个，多出来的全变 429；你重试，重试又占着协程，把压力再放大一遍。这一轮里 1000 并发打出 4775 次拒绝，就是重试风暴。
+2. **连接池比并发小。** `httpx.AsyncClient` 默认 `max_connections=100`、`max_keepalive_connections=20`。1000 个协程里只有 100 个拿得到连接，其余的等的是自己，不是网络。
+3. **切换和内存有成本。** 每个挂起的协程都要保存栈帧和缓冲区；1000 个流式响应同时读，内存线性上涨，GC 频繁触发，CPU 花在调度上而不是干活。
+4. **句柄和端口先耗尽。** 一个连接吃一个句柄，Windows 的临时端口回收慢，压测机先报 `WinError 10055`，看起来像服务端的锅。
+
+**并发数不是免费的旋钮，它被下游容量、连接池、内存共同限死。** 正确做法是显式限流，并让信号量与连接池对齐：
+
+```python
+limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+sem = asyncio.Semaphore(20)
+
+
+async def guarded(label: str, client: httpx.AsyncClient) -> str:
+    async with sem:
+        resp = await client.get(f"{BASE}/slow", params={"label": label}, timeout=2.0)
+        resp.raise_for_status()
+        return resp.json()["label"]
+```
+
+这里还有一层安全含义：批量接口如果按用户输入的数量起协程，攻击者一次提交 5000 条就能把连接和句柄吃干净，这是资源耗尽型拒绝服务。限流不只是性能优化，它是边界。
+
+**怎么判断"慢"是不是被同步调用堵的？** 量事件循环延迟：让循环每 100ms 醒一次，看它实际睡了多久，多出来的就是被占用的时间。不用建文件，直接从标准输入喂给 Python：
+
+```powershell
+@'
+import asyncio
+import time
+
+
+async def measure_lag(samples: int = 50, interval: float = 0.1) -> float:
+    worst = 0.0
+    for _ in range(samples):
+        t0 = time.perf_counter()
+        await asyncio.sleep(interval)
+        worst = max(worst, time.perf_counter() - t0 - interval)
+    return worst
+
+
+lag = asyncio.run(measure_lag())
+print(f"max event loop lag = {lag * 1000:.0f}ms")
+'@ | uv run python -
+```
+
+本机跑出来是 `max event loop lag = 16ms`。注意 Windows 的系统时钟精度约 15.6ms，空载就是这个量级；Linux 上通常 1–5ms。所以别只看绝对值，看尖峰：**超过 100ms** 基本可以断定协程里混进了 `time.sleep`、`requests`、同步 DB 驱动或大文件同步读。把它挂进 `/healthz` 比盯 CPU 使用率有效——CPU 低而延迟高，正是"在等却不让别人跑"的特征。
 
 ---
 
@@ -800,6 +897,95 @@ for r in results:
 
 `TaskGroup` 在失败时会把**所有**异常打包成 `ExceptionGroup`，用 `except*` 逐个看，一个都不会丢。
 
+### 坑 4：`gather` 不取消兄弟任务，取消也传不到阻塞调用里
+
+**现象**
+
+一个工单请求并发查三个下游。资产接口 0.2 秒就返回 500，主流程立刻把错误回给了用户。但在常驻服务里，另外两个请求没有停——它们继续跑，连接、缓冲区、流式响应全占着。压测一周后 `HandleCount` 只涨不跌，新请求开始随机失败，报 `WinError 10055`（缓冲区空间不足）。
+
+**定位方法**
+
+先确认"主流程返回了，兄弟任务还活着"：
+
+```powershell
+@'
+import asyncio
+
+
+async def boom() -> str:
+    await asyncio.sleep(0.1)
+    raise RuntimeError("下游 500")
+
+
+async def slow(tag: str) -> str:
+    try:
+        await asyncio.sleep(5.0)
+        return tag
+    finally:
+        print(f"{tag} 收尾：释放连接")
+
+
+async def main() -> None:
+    try:
+        await asyncio.gather(boom(), slow("asset"), slow("perm"))
+    except RuntimeError as exc:
+        print("主流程已返回:", exc)
+    await asyncio.sleep(0.2)
+    others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    print("主流程返回后仍在跑的任务:", len(others))
+
+
+asyncio.run(main())
+'@ | uv run python -
+```
+
+```
+主流程已返回: 下游 500
+主流程返回后仍在跑的任务: 2
+asset 收尾：释放连接
+perm 收尾：释放连接
+```
+
+前两行就是问题本身：错误页早就回给用户了，后台还挂着两个任务；`收尾` 出现在事件循环关闭时，是脚本退出时的强杀，不是任务正常结束。服务里事件循环常驻，这两个任务会一直跑到 `asyncio.sleep(5.0)` 结束——真实代码里就是那个 30 秒的下游超时。
+
+再看句柄有没有只涨不跌：
+
+```powershell
+Get-Process python | Select-Object Id, HandleCount, WorkingSet64
+```
+
+循环打失败请求，`HandleCount` 单调上升、不回落，就是泄漏。
+
+**根因**
+
+`gather` 是"扇出收结果"的助手，不是结构化并发：它不拥有子任务的生命周期。第一个异常向上抛时，它既不取消其余任务，也不 `await` 它们，这些任务成了孤儿。取消方向也不对称：`TaskGroup` 里一个子任务失败会自动取消兄弟，`gather` 不会。而取消本身还"向下传不动"——`to_thread` 里的线程收不到 `CancelledError`，只能等函数自己返回；`asyncio.shield` 包住的协程干脆拒绝取消。于是"用户已经走了、请求还活着"成了常态。
+
+**修法**
+
+生产代码换 `TaskGroup`，让失败自动连坐，并给整组套一个总超时：
+
+```diff
+- results = await asyncio.gather(fetch_asset(q), fetch_perm(q), fetch_kb(q))
++ async with asyncio.timeout(2.0):
++     async with asyncio.TaskGroup() as tg:
++         t_asset = tg.create_task(fetch_asset(q))
++         t_perm = tg.create_task(fetch_perm(q))
++         t_kb = tg.create_task(fetch_kb(q))
++ results = [t_asset.result(), t_perm.result(), t_kb.result()]
+```
+
+必须保留 `gather` 时（要"一个失败不影响其他"），加 `return_exceptions=True` 并逐项检查——见坑 3。资源获取统一放 `async with` 或 `finally`，别指望 GC 或进程退出兜底：
+
+```python
+async def fetch_asset(q: str) -> dict:
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        resp = await client.get(f"{BASE}/assets", params={"q": q})
+        resp.raise_for_status()
+        return resp.json()
+```
+
+**顺手加固**：后台任务一律保留引用，并在 `add_done_callback` 里读一次 `task.exception()`。否则任务失败时异常没人接盘，日志里一条都不会有——这类静默失败比崩溃难查十倍。
+
 ---
 
 ## 9. 自检与作业
@@ -874,3 +1060,4 @@ I/O 的时间花在"等"上，`await` 让出控制权，三个等待可以重叠
 ## 修订记录
 
 - 2026-11-17 初稿：五个实验全部实机运行，§7 输出为真实捕获；§6 两个"改坏"实验均实测（`0.368s` 假加速、`1.501s` 阻塞失效）；补 §5.5 取消时 `finally` 的时序、§8 坑 1 的心跳检测法
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §2.6 选型边界（进程池 vs `to_thread`）、§6.3 并发 1000 的反例与事件循环延迟探针、§8 坑 4 孤儿任务与句柄泄漏

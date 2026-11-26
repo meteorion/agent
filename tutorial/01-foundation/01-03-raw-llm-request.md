@@ -9,6 +9,7 @@ minutes: 90
 milestone: M1
 depends_on: ["1.2"]
 produces: ["src/servicedesk/llm/raw_client.py"]
+verify: manual
 verifies: "能贴出流式输出，并算出单次调用真实费用"
 part: null
 updated: "2026-11-17"
@@ -19,6 +20,7 @@ updated: "2026-11-17"
 > **验证范围说明**：本节全链路已对**本地 mock 服务**实测通过（6 个场景 + 9 个测试）。
 > 真实 API 走的是同一份代码，切换只需改 `.env` 两项——但那段没跑过，因为本机没有 Key。
 > 见 §10「已知未验证项」。
+> **验证方式**：`verify: manual`——mock 链路自动验证通过，真实 API 需你按 §10 步骤手工验收；因此本节状态是 `done`，但验证方式不是 `auto`。
 
 ## 0. 本节导航
 
@@ -48,7 +50,10 @@ updated: "2026-11-17"
 ```python
 from openai import OpenAI
 client = OpenAI()
-print(client.chat.completions.create(model="...", messages=[...]).choices[0].message.content)
+print(client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "你好"}],
+).choices[0].message.content)
 ```
 
 三行跑通，然后你就卡住了。因为一旦出错，你看到的是：
@@ -163,13 +168,13 @@ HTTP 400: messages[1] 是 tool 消息，但前一条不是带 tool_calls 的 ass
 
 ### 2.5 逐层拆解：五个部件
 
-| 部件 | 作用 | 漏了会怎样 |
-|---|---|---|
-| `base_url` | 服务地址（含 `/v1`） | 404，且报错信息通常很含糊 |
-| `Authorization` | `Bearer <key>` | 401 |
-| `messages` | 对话内容与角色顺序 | 400 |
-| `stream` | 是否流式 | 无报错，但体感差 23 倍 |
-| `stream_options.include_usage` | 流式时是否要 usage | 无报错，但**永远算不出花了多少钱** |
+| 部件                             | 作用             | 漏了会怎样               |
+| ------------------------------ | -------------- | ------------------- |
+| `base_url`                     | 服务地址（含 `/v1`）  | 404，且报错信息通常很含糊      |
+| `Authorization`                | `Bearer <key>` | 401                 |
+| `messages`                     | 对话内容与角色顺序      | 400                 |
+| `stream`                       | 是否流式           | 无报错，但体感差 23 倍       |
+| `stream_options.include_usage` | 流式时是否要 usage   | 无报错，但**永远算不出花了多少钱** |
 
 ### 2.6 适用范围（边界）
 
@@ -279,10 +284,22 @@ uv run python -c "import httpx; print(httpx.__version__)"
             # 逐块下发 3 个字符，模拟真实模型"边生成边吐"
             for start in range(0, len(REPLY_TEXT), 3):
                 piece = REPLY_TEXT[start : start + 3]
-                self._write_event({..., "choices": [{"index": 0, "delta": {"content": piece}}]})
+                self._write_event({
+                    "id": "chatcmpl-mock",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
+                })
                 time.sleep(0.02)
 
-            final = {..., "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+            final: dict[str, Any] = {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
             # 关键细节：只有显式要求 include_usage，usage 才会出现。
             if include_usage:
                 final["usage"] = _usage(payload)
@@ -420,7 +437,7 @@ class RawLLMClient:
         )
         limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
         self._client = httpx.AsyncClient(
-            # base_url 指向 ".../v1"，请求用相对路径 "chat/completions"。
+            # base_url 指向 "https://api.example.com/v1"，请求用相对路径 "chat/completions"。
             # 实测 httpx 0.28 会把相对路径拼在 base 路径之后（base 结尾带不带 /
             # 结果都是 /v1/chat/completions），但别依赖这个容错：
             # 有些库用 urljoin 语义，"/chat" 会把 "/v1" 整个吃掉。
@@ -789,10 +806,89 @@ Unclosed client session
 ```python
 def _require(self) -> httpx.AsyncClient:
     if self._client is None:
-        raise LLMError("客户端未初始化，请用 `async with ...` 使用")
+        raise LLMError("客户端未初始化，请在 async with 块内使用")
 ```
 
 防的是"忘了 `async with`，直接 `await client.chat(...)`"。没有这三行，你会得到 `AttributeError: 'NoneType' object has no attribute 'post'`——一个完全指错方向的报错。测试里 `test_client_raises_when_used_outside_context_manager` 就是钉这个行为。
+
+### 5.8 SSE 的真实失败形态：行对了，边界还是会错
+
+本地 mock 一次跑通，最容易让人误判"解析写对了"。真实线路中间夹着网关、CDN、负载均衡时，会给你四种坏形态。
+
+**第一种，一个 `data:` 行跨了两个 TCP 分片。** 服务端一次写出 `{"choices":[{"delta":{"content":"异步"}}]}`，网络把它切成 `{"choices":[{"delta":{"content":"异` 和 `步"}}]}` 两个包。按网络 chunk 读，第一块必然 `JSONDecodeError`；按行读，`aiter_lines()` 会替你攒够一整行再交付。
+
+**第二种，一个分片里塞了好几行。** 代理为省包攒了 50ms 才 flush，一个包里躺着三条 `data:`。按 chunk 读时只有第一行带 `data:` 前缀，后两行成了前一行的尾巴——解析出来的 JSON 张冠李戴，比直接崩掉更危险，因为它不报错。
+
+**第三种，`[DONE]` 不见了。** 上游超时、网关掐断、模型进程被杀，流停在半个 JSON 上就断了。如果你的循环只在看到 `data: [DONE]` 时退出，它就会一直等下一行，直到 read 超时把整个请求判死。所以退出条件至少两个：`[DONE]`，或 `finish_reason` 非空。
+
+**第四种，服务端根本不发 `usage`。** 见 5.5，静默，不报错，不警告。
+
+前两种是"按 chunk 读"独有的坑，"按行读"天然免疫——TCP 只保证字节顺序，不保证边界，所以任何"我自己按换行切"的写法都在赌网络心情。第三种两种读法都会中，只能靠双退出条件兜。第四种与读法无关，是请求参数问题。
+
+**没有它会怎样**：压测时偶发 `Expecting value: line 1 column 1 (char 0)`，日志里只有一行 traceback、没有原始字节。你会怀疑模型吐了脏数据，于是改 prompt、换模型、升级 httpx，几天都找不到真凶。而只要在 `continue` 前加一句 `logger.warning("跳过坏行", extra={"raw": line[:200]})`，十分钟就能认出那半行 `data:`。
+
+诚实交代验证边界：前两种在本地回环上复现不出来——mock 每写完一行就 flush，回环 MTU 足够大，TCP 不会拆包。要观察它们，得在中间放一个故意按字节吐的代理，或接真实网关后抓包。第三种可手工验证：`uv run python -m scripts.llm_demo` 跑到场景 3 时用 `Ctrl+C` 掐掉 mock 进程，看客户端是报 read 超时还是安静退出。第四种就是 §7 场景 4，mock 已实测。
+
+### 5.9 拿不到 `usage` 时，成本账怎么记
+
+5.5 说过，流式不传 `include_usage` 就拿不到 `usage`。你的成本报表于是空出一半——那不是"便宜"，是"未知"。只剩两条路。
+
+**第一条，粗估。** 中文一个字约 1 token，英文四个字符约 1 token，二十行代码就够用：
+
+```python
+def rough_tokens(text: str) -> int:
+    """粗估 token 数：中文 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token。"""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return cjk + max(1, (len(text) - cjk) // 4)
+```
+
+误差通常在正负一成五以内，做预算告警够用，对账单不够。所以它只能当兜底：一旦取到真实 `usage`，一律覆盖。
+
+**第二条，按请求记账，而不是按成功调用记账。** 这是多数团队漏掉的一环——**重试会重复计费**。一次 read 超时后你重发，服务端大概率已经把前一半生成完了，那部分 token 照收钱。如果账本只在 `chat()` 正常返回时加一，月末账单永远比你记的多出一截，而且你永远说不清多在哪。
+
+正确做法是在**入口**先落一条 pending（模型、估算输入 token、时间戳），成功回来用真实 `usage` 覆盖；超时、断流、4xx 的 pending 不删，标成 `estimated=True` 留在账上。这样账单误差能压到百分之几，而不是一个数量级。
+
+**没有它会怎样**：用户投诉"我没怎么用怎么扣了这么多"，你打开报表，只有成功请求那部分，重试的记录一片空白——既解释不了，也无从优化。
+
+### 5.10 别把 `Authorization` 打进日志
+
+排查 401 最顺手的动作，往往也最危险：
+
+```python
+logger.info("LLM 响应", extra={"headers": dict(response.request.headers)})
+```
+
+这一行把整个 `Authorization` 头（`Bearer` 加上你的真实 key）原样写进日志文件，接着进采集、进告警群、进归档备份，key 的寿命从此不由你决定。错误响应体同样会回显 key——不少网关的 401 body 长这样：`{"error":{"message":"Incorrect API key provided: sk-abcd****wxyz"}}`。你把它拼进 `LLMError` 再往上抛，等于亲手把 key 送到每一层日志里。
+
+脱敏规则只有三条，但必须落成代码，不能靠自觉：
+
+- **只打白名单**：排查时打 `Content-Type`、`X-Request-Id`、`str(response.request.url)`，不要 dump 整个 headers。
+- **要打 key 也只留残片**：前 6 位加固定长度掩码，中间位数不能保留真实长度。
+- **落盘前过一道正则**：`sk-` 开头和 `Bearer ` 后面的一律打码，宁可多脱不可漏。
+
+```python
+import re
+
+SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]{4})[A-Za-z0-9_-]+|(Bearer\s+)[A-Za-z0-9._-]+")
+
+
+def redact(text: str) -> str:
+    return SECRET_RE.sub(lambda m: (m.group(1) or m.group(2)) + "***", text)
+```
+
+**没有它会怎样**：一次 401 排查顺手开了 debug 日志，三小时后 key 出现在外网扫描结果里。你只能吊销、轮换、挨个通知下游——这个代价比多写一个 `redact()` 高几个数量级。
+
+### 5.11 三个延迟指标，各自定位一类问题
+
+只有"总耗时"一个数字时，所有慢都长一个样。拆成三个就分得清了。
+
+- **首字节延迟（TTFT）**：从发出请求到收到第一个 `delta`。它升高说明慢在"开始之前"——排队、prompt 太长（prefill 要读完整个上下文）、或者网络 RTT 大。用户对"快不快"的感知几乎全由它决定。
+- **chunk 间隔**：相邻两个 `delta` 之间的毫秒数。它反映**生成速度**，与上下文长度关系不大。从 20ms 抖到 200ms，通常是并发打满、上游限流，或者模型被降级到更小规格。总耗时看不出来，因为慢被摊薄到几百个块里。
+- **token/s**：`completion_tokens / (总耗时 - TTFT)`。它是容量规划的唯一输入——一个实例能扛多少并发，就是拿它和你的 SLO 反算出来的。
+
+三者一起看，才分得清"慢在排队"还是"慢在生成"：TTFT 高而间隔正常是排队；TTFT 正常而间隔高是生成慢或限流；两个都高，是你的网络和上游同时在抖，此时先别动模型参数。
+
+**可信度边界**：mock 每块固定 `sleep(0.02)`，所以 TTFT 与 chunk 间隔"结构真实、数值无业务含义"，token/s 的绝对值更没有参考价值。真实数值必须你按 §10 接上真服务后手工采集；本节不对这三个指标做任何真实链路已验证的声称。
 
 ---
 
@@ -803,10 +899,11 @@ def _require(self) -> httpx.AsyncClient:
 把 `stream()` 里的逐行迭代改成"先 `aread()` 全部收下，再解析"：
 
 ```python
-async with client.stream("POST", "chat/completions", json=payload, headers=...) as response:
+async with client.stream("POST", "chat/completions", json=payload, headers=headers) as response:
     await response.aread()          # ← 罪魁祸首：等全部内容到齐
     for line in response.text.splitlines():
-        ...
+        if line.startswith("data: "):
+            print(json.loads(line.removeprefix("data: ")))
 ```
 
 实测首字节延迟：
@@ -1041,9 +1138,9 @@ print(len(asyncio.all_tasks()))   # 任务数持续上涨 = 泄漏
 
 ```diff
 - client = httpx.AsyncClient()
-- response = await client.post(...)
+- response = await client.post("chat/completions", json=payload, headers=headers)
 + async with httpx.AsyncClient() as client:
-+     response = await client.post(...)
++     response = await client.post("chat/completions", json=payload, headers=headers)
 ```
 
 更好的做法：**整个应用只用一个长生命周期的 Client**（本节的 `RawLLMClient` 就是干这个），在应用启动时创建、关闭时释放。连接池复用的收益是"省掉每次的 TCP + TLS 握手"，在 500ms 的 LLM 调用里不明显，但在 20ms 的工具调用里非常明显。
@@ -1088,7 +1185,7 @@ async def chat_with_budget(
     *,
     budget_cny: float,
 ) -> ChatResult:
-    ...
+    raise NotImplementedError("按下面 3 步实现")
 ```
 
 1. 调用前先**估算**输入 token（用 `len(json.dumps(messages)) // 3` 这类粗暴估算即可）。
@@ -1138,3 +1235,4 @@ async def chat_with_budget(
 - 2026-11-17 初稿：全链路对本地 mock 实测，§7 为真实输出；§6.1 首字节延迟 0.138s vs 0.006s、§6.2 usage=None 均实测
 - 2026-11-17 修正：原注释断言"base_url 不带结尾斜杠会把 /v1 吃掉"，实测 httpx 0.28 三种写法均拼成 `/v1/chat/completions`，已改为如实描述并保留"别依赖该容错"的告警
 - 2026-11-17 补充：mock 服务端捕获 `ConnectionError`（含 WinError 10053/10054），消除客户端提前断开时的 stderr 噪音
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §5.8–§5.11，补齐 SSE 四种失败形态与读法差异、无 usage 时的成本估算与重试重复计费、日志脱敏、三个延迟指标的观测分工，并标注 mock 实测与手工验证的边界

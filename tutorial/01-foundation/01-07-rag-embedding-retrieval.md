@@ -9,6 +9,7 @@ minutes: 100
 milestone: M1
 depends_on: ["1.6"]
 produces: ["rag/store.py"]
+verify: auto
 verifies: "能演示「无 rerank vs 有 rerank」的 top-3 差异"
 part: null
 updated: "2026-11-17"
@@ -26,7 +27,7 @@ updated: "2026-11-17"
 2. 用 **Qdrant 内存模式**建库、写入、按 `doc_id` 过滤、top-k 检索——`API 与线上完全一致`。
 3. 用阈值把"最像的噪声"挡在门外，并说清"检索为空是正常结果"。
 4. 一个可解释的 rerank，实测把**错的 top1 换对**（`email-faq#002` → `email-faq#001`）。
-5. 三个真实事故的复现：`hash()` 跨进程漂移、换模型不重建索引、把空检索当异常。
+5. 四个真实事故的复现：`hash()` 跨进程漂移、换模型不重建索引、把空检索当异常、灰度期新旧模型共写一个集合。
 
 **前置检查清单**
 
@@ -140,6 +141,20 @@ updated: "2026-11-17"
 
 > 本节只有 26 块，严格说"不需要向量库"。之所以还是建，是因为阶段三、四会扩到上千块，**现在把接口定下来，后面只换数据量**。
 
+### 2.6 边界：什么时候不该用向量检索
+
+向量检索最不擅长的事只有一件：**精确的字符匹配**。三类场景别用它。
+
+**精确 ID / 单号。** 用户问"工单 SD-20261124-0417 什么状态"——单号在向量空间里不是标识符，`SD-20261124-0418` 与它几乎零距离。向量会高分返回别人的工单，这不是答得不准，是**答成了别人的数据**。
+
+**强关键词。** 错误码 `0x80070005`、型号 `R740xd` 没有语义邻居，分词后还被切碎，向量化几乎不携带信息；倒排反而又快又准。
+
+**极小语料。** 一百块以内，暴力算余弦即可：一次矩阵乘法，零外部依赖。
+
+**没有它会怎样。** 工单查询统一走向量、不做形态判断：用户查自己的 SD-0417，top1 是 SD-0418，系统回"您的工单已关闭"。用户据此不再跟进，三天后发现根本没修。而链路延迟 3 ms、分数 0.91、HTTP 200，无异常可查。
+
+正确姿势是**混合检索**：入口先判形态，单号走精确匹配、错误码走倒排、其余走向量；或三者召回后用 RRF 融合。
+
 ---
 
 ## 3. 环境与版本
@@ -190,7 +205,7 @@ class Embedder(Protocol):
     dim: int
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        ...
+        pass
 
 
 def hash_vector(text: str, dim: int = EMBED_DIM) -> list[float]:
@@ -215,7 +230,10 @@ def hash_vector(text: str, dim: int = EMBED_DIM) -> list[float]:
         batches = self._batches(texts)
         results: list[list[float]] = []
 
-        async with httpx.AsyncClient(base_url=..., timeout=...) as client:
+        async with httpx.AsyncClient(
+            base_url=f"{self._settings.llm_base_url.rstrip('/')}/",
+            timeout=httpx.Timeout(connect=5.0, read=self._timeout_s, write=10.0, pool=5.0),
+        ) as client:
             async def run(batch: list[str]) -> list[list[float]]:
                 async with semaphore:
                     return await self._embed_batch(client, batch)
@@ -286,7 +304,16 @@ class QdrantStore:
             score = float(point.score)
             if min_score is not None and score < min_score:
                 continue
-            hits.append(Hit(...))
+            hits.append(
+                Hit(
+                    chunk_id=str(payload.get("chunk_id", "")),
+                    doc_id=str(payload.get("doc_id", "")),
+                    order=int(payload.get("order", 0)),
+                    heading_path=list(payload.get("heading_path") or []),
+                    text=str(payload.get("text", "")),
+                    score=score,
+                )
+            )
             if len(hits) >= top_k:
                 break
         return hits
@@ -333,7 +360,8 @@ uv run pytest
 ```python
 class Embedder(Protocol):
     dim: int
-    async def embed(self, texts): ...
+    async def embed(self, texts):
+        pass
 ```
 
 `Protocol` 是**结构化类型**：只要你有 `dim` 属性和 `embed` 方法，你就是 `Embedder`，不用继承任何东西。
@@ -406,6 +434,32 @@ vectors = await embedder.embed([chunk.embedding_text for chunk in batch])
 - 但它的 `heading_path` 是 `["VPN 使用与排障手册", "4. 常见故障", "4.1 提示「认证失败」"]`
 
 **把路径拼进去，等于给每个块补回了主语。**
+
+### 5.8 成本：重建一次索引要打多少次 embedding
+
+embedding 按 token 计费，**重建索引是这套系统最贵的一次性操作**，口径是三个乘法：
+
+**调用次数** = `ceil(块数 / batch_size)`。10 万块、批大小 16 是 6250 次请求，不是 10 万次——批量省请求数，并发省墙钟时间（§5.2）。
+
+**token 数** ≈ 平均每块字数 × 1.5（中文近似换算，取大不取小）。10 万块 × 143 字 × 1.5 ≈ 2100 万 token。
+
+**实付** = token / 1e6 × 单价 × (1 + 重试率)。
+
+**缓存是最省钱也最容易做错的一环。** embedding 是确定性函数，key 只能是 `(model_version, sha256(embedding_text))`，混进时间戳就等于没有缓存。增量重建通常只有 5% 的块变化，命中率该是 95%；改动 5% 后耗时费用没降到一成，就是没命中。
+
+**内存与副本**：256 维 float32 每条 1 KB，100 万点约 1 GB，payload 里的 `text` 往往比向量更占内存，副本 ×2 就是内存 ×2。
+
+### 5.9 安全：权限过滤必须下推到查询侧
+
+多租户或按角色控权的库有一条铁律：**过滤必须下推到 `query_points` 的 `filter`，不能"先召回、再在应用层筛掉"**。
+
+**名额被吃光。** 要 top_k=10，10 条里 9 条属于别人，过滤后只剩 1 条甚至 0 条。现象是"某几个租户检索质量莫名变差"，排查时你会去怀疑切分和阈值。
+
+**分数就是侧信道。** 即使不返回正文，`score` 也会返回；反复构造查询看最高分，就能推断别人库里有没有这句话。命中正文还会进日志、trace 和 prompt 调试页——先召回后过滤，恰好保证越权内容一定出现在这些中间产物里。
+
+正确做法：租户上下文注进 `store` 构造参数，`search()` 内部无条件拼 `tenant_id` 的 `Filter`，**不接受调用方传参**——"忘了传"在类型上就不存在（9.3 即此方向）。测试钉死：两租户各写一块，跨租户返回条数必须为 0。
+
+**没有它会怎样。** 某次为运维开"全局搜索"，加了个先召回后过滤的分支；测试环境两租户各三块、top_k 够大，永远筛得出东西。生产上大租户 A 的问题被 B 的文档挤占名额，B 的客服在工单里看到 A 的内部规章并截图。复盘结论不是"忘了过滤"，而是**过滤放错了层**。
 
 ---
 
@@ -557,6 +611,18 @@ uv run pytest
 
 （1.1–1.6 的 49 个 + 本节的 15 个。）
 
+### 7.5 可观测：上线后盯住哪三个数
+
+检索坏掉的共性是**报错率永远是 0**：不抛异常、不超时，只是悄悄返回更差的答案。
+
+**召回率（recall@k）**：正确答案在不在 top-k 里。召回低就改切分、加大 `top_k`；召回够而 top1 错，才该上 rerank。
+
+**检索延迟**：`embed` / `query` / `rerank` 分三段报 p95。本地内存库是个位数毫秒，线上 10 万点加远程 embedding 常见 50–200 ms；p95 翻倍先查有没有建 payload 索引。
+
+**`index.model_version` / `index.dim`**：随查询上报的 tag。"召回全乱"的第一现场就是同一集合出现两个维度或两个模型版本（见坑 4）。
+
+`min_score` 调高后召回率下降是权衡，不是 bug：先看"该为空时是否为空"是否变好，再量化"该有答案却被判空"的比例。若误杀样本大多"答案在 top10、分数卡在 0.25–0.30"，说明阈值压在分布中间，该动的是召回质量而不是阈值；只有误杀含高频核心问题才立刻回调并分路。指标必须带 `model_version`，否则换模型后曲线断层，分不清是改坏了还是换了尺子。
+
 ---
 
 ## 8. 生产环境踩坑实录
@@ -613,7 +679,7 @@ if store.meta.get("embedding") != expected:
 **定位方法**
 
 ```python
-hits = await retrieve(...)
+hits = await retrieve(store, embedder, question, top_k=5)
 print(f"命中 {len(hits)} 条")     # 先看是不是 0
 ```
 
@@ -665,6 +731,70 @@ rerank 的输入是**已经召回的候选**，它只能重排。召回没拿到
 ```
 
 **顺手加固**：分别监控 **召回率**（正确答案在不在 top10 里）和 **top1 命中率**。前者靠切分和 `top_k`，后者靠 rerank。两个指标一起看，才能判断该往哪改。
+
+### 坑 4：灰度期间新旧模型共写一个集合，索引被"掺"了
+
+坑 1 讲的是单机换模型。真实事故多发在**滚动发布**：机器一台台换，新旧模型在同一个索引上共存几十分钟，而且开发机上永远复现不出来。
+
+**现象**
+
+滚动发布换 embedding 模型，10 个 pod 里 3 个已切到新模型。二十分钟后客服反馈："同一个问题，刷新两次答案不一样。"日志里搜不到错误，延迟正常。
+
+**定位方法**
+
+比对"集合的配置维度"与"当前 embedder 的维度"，再抽样看 payload 里的模型标记：
+
+```python
+info = store.client.get_collection(store.collection)
+print("集合维度:", info.config.params.vectors.size)
+print("embedder:", embedder.model, embedder.dim)
+
+points, _ = store.client.scroll(
+    collection_name=store.collection, limit=32, with_payload=True
+)
+print("payload 里的模型版本:", sorted({p.payload.get("model", "unset") for p in points}))
+```
+
+两处任一不一致就是对上了。注意第二种更危险：**维度恰好相同时，写入不会报错**。
+
+**根因**
+
+维度不同会在写入时报错或被静默截断，至少留下痕迹；维度相同但语义空间不同则不报错，新旧向量混在一个集合里互不可比，最近邻退化成随机。滚动期间同一用户的两次请求落到不同 pod、用不同模型算查询向量却查同一份索引，于是"刷新变答案"，而重启一次又"好了"（全部切到新模型，至少一致地错）。
+
+**修法**
+
+换模型 = 换索引空间，灰度场景下要落成两个动作：**collection 版本化** + **alias 原子切换**。集合名带上 `model:dim` 指纹，查询方永远只认 alias：
+
+```python
+from qdrant_client.models import (
+    CreateAlias,
+    CreateAliasOperation,
+    DeleteAlias,
+    DeleteAliasOperation,
+)
+
+store.client.update_collection_aliases(
+    change_aliases_operations=[
+        DeleteAliasOperation(delete_alias=DeleteAlias(alias_name="knowledge_chunks")),
+        CreateAliasOperation(
+            create_alias=CreateAlias(
+                alias_name="knowledge_chunks",
+                collection_name="knowledge_chunks_bge_m3_1024",
+            )
+        ),
+    ]
+)
+```
+
+重建要单独一条命令（脚本自己补，逻辑就是 §4.3 的 `recreate` + `index_chunks`，参数只有这三个）：
+
+```powershell
+uv run python -m scripts.rebuild_index --model bge-m3 --dim 1024 --collection knowledge_chunks_bge_m3_1024
+```
+
+切之前按 §5.8 把调用数和费用估出来；切完旧集合别急着删，留一周做回滚（把 alias 切回旧名即可）。
+
+**顺手加固**：启动自检里比对 `f"{embedder.model}:{embedder.dim}"` 与 alias 指向集合的元信息，不一致直接 `FatalError`；发布检查单里把"换模型"明确写成**数据迁移**，不是配置变更。只要还把它当配置改，就一定有人再踩一次。
 
 ---
 
@@ -751,3 +881,4 @@ rerank 的输入是**已经召回的候选**，它只能重排。召回没拿到
 - 2026-11-17 初稿：建库 / 检索 / 过滤 / 阈值 / rerank 五步全部实机运行，§7 为真实输出
 - 2026-11-17 补充：mock 服务新增 `/v1/embeddings`（确定性哈希向量），`--remote` 路径与本地结果一致，验证批量 + 并发 + 顺序保持
 - 2026-11-17 修正：demo 的过滤查询从「附件最大能发多大」（向量 top1 错）改成「垃圾邮件误判」，避免"过滤器背锅"；rerank 演示改为两个案例，其中一个是 top1 换对的强证据
+- 2026-11-26 按 v3 提示词补齐 L2 深度：新增向量检索边界（§2.6）、成本估算（§5.8）、权限下推安全（§5.9）、三个可观测指标（§7.5）与灰度混写索引事故（坑 4）

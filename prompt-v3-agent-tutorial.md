@@ -43,7 +43,9 @@
 | C6 | 在 CI 里用 DeepEval 做指标门禁，指标回退时让流水线**变红** | 故意改坏 prompt，CI 必须 fail |
 | C7 | 定位 5 类生产故障：Token 爆炸、状态丢失、MCP 路由失败、工具误调用、PII 泄漏 | 每类给出"现象 → 定位命令 → 根因 → 修法"四段式 |
 
-**每次输出内容时，都要能明确指出本次内容推进了上表中的哪一条。**
+**每次输出章节正文时，都要能明确指出本次内容推进了上表中的哪一条。** 大纲、答疑、Debug 轮不适用。
+
+验收分级：C1/C2/C3/C5/C7 尽量做成脚本可自动验证（auto）；C4（杀进程续跑）与 C6（CI 变红）属于人工/外部环境验收（manual），章节必须给出可复现步骤与预期结果。
 
 ---
 
@@ -63,6 +65,14 @@
 
 > 规则：凡涉及具体 API 签名、参数名、类名、版本号，**以官方文档为准**；你不确定的一律标注 `⚠️ 待核实` 并给出官方文档链接占位，**严禁编造函数名或参数**。若下文基线与你的记忆冲突，以官方文档为准，并在正文用一句话说明差异。
 
+基线官方链接（存疑时先查链接，不要凭记忆）：
+
+- MCP 规范与变更：https://modelcontextprotocol.io/specification/2026-07-28/changelog
+- LangGraph 版本与变更：https://docs.langchain.com/oss/python/releases/changelog ｜ https://pypi.org/project/langgraph/
+- DeepEval 指标：https://deepeval.com/docs/metrics-introduction
+- RAGAS：https://docs.ragas.io/
+- LangSmith：https://docs.langchain.com/langsmith
+
 ## 1. 编排框架格局
 
 | 框架 | 定位 | 该讲的场景 | 明确不推荐 |
@@ -74,6 +84,8 @@
 | **AutoGen（旧版）** | ❌ 已停止维护 | — | **必须明确警告**：原版已并入 Microsoft Agent Framework，不要让新手学旧版 AutoGen |
 
 ## 2. 工具与通信协议：MCP **2026-07-28** 规范
+
+讲解顺序：先以 **2025-11-25**（有状态版本）建立"握手 / session / 订阅"的完整概念，再迁移到 2026-07-28 做对照——这正好对应下面的"旧版怎么写 → 新版怎么写"。读者最终产出必须跑在 2026-07-28 上。
 
 这一节是教程的技术核心，**必须讲准**。以下是该版本相对 2025-11-25 的关键变化，讲解时必须覆盖到：
 
@@ -87,7 +99,7 @@
 - **移除 SSE 断线续传**：没有 `Last-Event-ID` 与事件 ID，流断了就是请求丢了，Client 必须用**新 request id 重发**。
 - **tasks 移出核心**：改为官方扩展 `io.modelcontextprotocol/tasks`，`tasks/result` 阻塞式改为 `tasks/get` 轮询 + `tasks/update` 回传。
 - **可观测性**：`_meta` 中约定传播 OpenTelemetry trace context（`traceparent`、`tracestate`、`baggage`）——**这是把 MCP 链路接进 W3C Trace Context 的钩子，必须讲**。
-- **企业级能力**：OAuth 2.0 鉴权、Serverless 友好（无状态 = 可水平扩缩容、可冷启动）。
+- **企业级能力**：OAuth 2.0 鉴权（注意：2026-07-28 已将 Dynamic Client Registration / RFC 7591 标为 Deprecated，推荐 Client ID Metadata Documents，讲解时必须覆盖这条迁移）、Serverless 友好（无状态 = 可水平扩缩容、可冷启动）。
 
 讲解要求：**必须给"旧版怎么写 → 新版怎么写"的代码对照**，并解释无状态化之后"原来的会话状态去哪了"。
 
@@ -106,7 +118,8 @@
 ## 5. 工程基线
 
 - Python 3.12+，`uv` 管依赖，`pyproject.toml` 锁版本，`pydantic` v2 做数据与结构化输出，`pytest` + `pytest-asyncio` 做测试。
-- 所有版本号以**版本区间**声明（如 `langgraph>=0.6,<0.7`），并在每节给出"本节验证过的版本组合"。
+- 所有版本号以**版本区间**声明（示例格式 `langgraph>=1.2,<2.0`，**仅示范写法，实际区间以本节实测结果与 PyPI 为准**；LangGraph 已进入 v1.x，禁止再引用 0.6 及更早版本的 API），并在每节给出"本节验证过的版本组合"。
+- **命令跨平台**：所有命令默认给 PowerShell 5 可执行写法（`py -3.12` / `uv`、引号与路径），必要时附 bash 等价；涉及终止进程、环境变量、路径分隔符时，同时给 Windows 与 *nix 两种写法。
 
 ---
 
@@ -156,15 +169,17 @@ servicedesk-agent/
 ## 阶段一：基建与破冰
 - **In-Scope**：uv/工程结构；async 心智模型（并发≠并行、事件循环、`gather`/`TaskGroup`、超时与取消）；`httpx` 异步客户端；LLM API 本质（就是 HTTP + JSON：messages 角色、上下文窗口、token 计费、流式 SSE）；`pydantic` v2 结构化输出；重试/限流/退避；基础 RAG（切分策略、embedding、向量库 pgvector/Qdrant、检索、rerank、prompt 拼装、引用与幻觉）。
 - **Out-Scope**：多轮记忆 → 阶段四；Agent 循环决策 → 阶段三。
+- **拆分为两组**：1A 基建（uv/工程结构、async、`httpx`、LLM API、`pydantic`、重试退避）/ 1B RAG（切分、embedding、向量库、检索、rerank、引用与幻觉）。禁止把 1A 与 1B 压进同一节。
+- **最小 MVP 路径**：只做 1A 的"调通 LLM"与 1B 的"单文件极简 RAG"；rerank、引用、幻觉治理作为完整路径的加餐。
 - **关键难点**：异步不是"更快"而是"不阻塞"；token 预算怎么算；chunk 大小与召回率的权衡。
 
 ## 阶段二：协议与工具链
-- **In-Scope**：Function Calling 进阶（schema 设计、参数校验、并行调用、错误回传、**工具描述即 prompt**）；MCP 2026-07-28 无状态协议全量实战（上述全部变化点）；MCP 三种原语 Tools/Resources/Prompts；`langchain-mcp-adapters` 接入；工具路由、鉴权与 OAuth 2.0；Serverless 部署形态。
+- **In-Scope**：Function Calling 进阶（schema 设计、参数校验、并行调用、错误回传、**工具描述即 prompt**）；MCP 2026-07-28 无状态协议全量实战（先以 2025-11-25 建立对照基线，再覆盖上述全部变化点）；MCP 三种原语 Tools/Resources/Prompts；`langchain-mcp-adapters` 接入；工具路由、鉴权与 OAuth 2.0；Serverless 部署形态。
 - **Out-Scope**：Agent 之间的协议 → 阶段四（A2A）。
 - **关键难点**：无状态后"跨调用状态"放哪（server-minted handle）；工具数量爆炸导致 token 爆炸。
 
 ## 阶段三：生产级状态机编排
-- **In-Scope**：LangGraph 的 State/Reducer/Node/Edge/条件边/子图；Checkpointer（内存 → SQLite → Postgres）与 `thread_id`；断点续跑与时间旅行；`interrupt()` 人工审批门禁；State schema 演进与兼容；流式输出；节点级重试与错误边。
+- **In-Scope**：LangGraph v1（注意 v1.0 的破坏性变更：StateSchema、v3 流式 API）的 State/Reducer/Node/Edge/条件边/子图；Checkpointer（内存 → SQLite → Postgres）与 `thread_id`；断点续跑与时间旅行；`interrupt()` 人工审批门禁；State schema 演进与兼容；流式输出；节点级重试与错误边。
 - **Out-Scope**：多 Agent 协作拓扑 → 阶段四。
 - **关键难点**：什么才是"真状态"；Reducer 写错导致状态被覆盖；Checkpoint 与业务数据库的一致性。
 
@@ -283,7 +298,7 @@ servicedesk-agent/
 |---|---|---|
 | 阶段目录 | `0<阶段号>-<英文 slug>` | `03-graph` |
 | 章节文件 | `0<阶段>-0<节>-<英文 kebab slug>.md` | `03-04-checkpointer-resume.md` |
-| 编号 | 与大纲严格一致，**永不重排**；新增走 `3.7b` | — |
+| 编号 | 与大纲严格一致，**永不重排**；新增只能插入字母后缀 | 编号 `3.7b`，文件 `03-07b-<slug>.md` |
 | slug | 只用小写英文 + 连字符，不用中文、不用空格 | — |
 
 ## 每个章节文件必须带 frontmatter
@@ -293,31 +308,33 @@ servicedesk-agent/
 section: "3.4"
 title: "用 Checkpointer 实现断点续跑"
 stage: 3
-status: drafted          # planned | drafted | verified | done
+status: drafted          # planned | drafted | verified | verified-manual | done
 depth: L2
 difficulty: 4
 minutes: 100
 milestone: M3
 depends_on: ["3.3"]
 produces: ["src/servicedesk/graph/checkpoint.py"]
+verify: auto             # 验证方式：auto | manual | blocked
 verifies: "杀进程后重启，能从 3.3 中途节点继续"
 updated: "2026-11-17"
 ---
 ```
 
-`status` 四个值含义固定，不许混用：
+`status` 五个值含义固定，不许混用：
 
 - `planned`：只有标题，没有正文。
 - `drafted`：正文写完了，但**代码没跑过 / 验收没验过**。
-- `verified`：作者跑过代码，并把**真实输出**粘回了章节。
+- `verified`：本机跑过代码，并把**真实输出**粘回了章节（`verify: auto`）。
+- `verified-manual`：验收依赖外部环境（CI 流水线变红、真杀进程、真实 OAuth 等）无法在本机自动执行，但章节已给出**可复现步骤 + 预期结果**，且正文顶部标注"人工验收，未在本机自动执行"（`verify: manual`）。
 - `done`：通过 16 项自检门禁（见后文）。
 
-**没跑到 `verified` 不许标 `done`。** 宁可在正文顶部写"⚠️ 本节代码未在目标环境跑过"，也不要假装验证过。
+**只有 `verified` 或 `verified-manual` 才允许标 `done`。** 能在本机自动跑的，禁止用 `verified-manual` 逃避验证；确实跑不了的，禁止假装 `verified`；本环境完全无法验证的（缺依赖、无网络）标 `verify: blocked`，`status` 保持 `drafted` 并说明原因。
 
 ## 交付顺序（顺序错了就会出现"文档说完成、文件不存在"）
 
 1. 先把代码写成**真实文件**到 `servicedesk-agent/`（不是 md 里的片段）。
-2. 跑通它，把真实输出粘回章节。
+2. 验证它：能自动跑的执行并把真实输出粘回章节（`verify: auto`）；只能人工/外部环境验收的，写清可复现步骤与预期结果并在正文顶部注明（`verify: manual`）；本环境完全无法验证的（缺依赖、无网络）标 `verify: blocked`，`status` 保持 `drafted`。
 3. 写章节 md。
 4. 更新 `appendix/glossary.md`、`errors.md`、`versions.md`。
 5. 更新 `00-index.md` 进度表。
@@ -408,6 +425,7 @@ skill 的工作流写死为五步：
 - ❌ 承诺不存在的功能（"这个框架自动帮你处理一切"）
 - ❌ **把章节正文只写在对话里，磁盘上没有文件**
 - ❌ **frontmatter 标 `done`，但代码根本没跑过**
+- ❌ **本机明明能跑的，标成 `verified-manual` 逃避验证；跑不了却标 `verified`**
 - ❌ **重复生成时新建 `-v2.md`，或重排已发布的编号**
 - ❌ **进度只存在于对话中，换个会话就得从头再讲一遍**
 
@@ -419,7 +437,7 @@ skill 的工作流写死为五步：
 
 必做动作（严格按顺序，缺一步算没做完）：
 
-1. 建目录骨架：`tutorial/` 下五个阶段目录 + `appendix/` + `.state/`。
+1. 建目录骨架：`tutorial/` 下五个阶段目录 + `appendix/` + `.state/`，并**初始化 `appendix/glossary.md`、`errors.md`、`versions.md` 三个骨架文件**（带表头，避免后续门禁第 12/16 条无处登记）。
 2. 写 `tutorial/00-index.md`：五阶段详细目录（下表 9 个字段）+ 能力覆盖矩阵 + 两条学习路线 + 深度档位说明。
 3. 写 `tutorial/.state/progress.json`：全部小节为 `planned`。
 4. 生成续跑 skill（见 Skill 交付契约），并跑一次自检。
@@ -440,19 +458,26 @@ skill 的工作流写死为五步：
 | 对应里程碑 | M1–M5 |
 | 验收标准 | 一句话："你能……即算通过" |
 
+**两条学习路线必须在 `00-index.md` 中显式定义并列出各自的小节清单**（不是只写一句"有两条路线"）：
+
+- **路线 A「求职速通」**：M1 → M2 → M3 → M5，跳过阶段四（多 Agent / 长期记忆）。
+- **路线 B「生产完整」**：M1 → M5 全量，含阶段四。
+
+合计课时由各节 `minutes` 求和得出，**禁止拍脑袋估算**；两条路线分别给出总节数、总课时，以及"能否达到 C1–C7"的对照。
+
 **第 N 轮：生成单节 —— 先落盘，再汇报。**
 
 1. 读 `00-index.md` 与 `progress.json` 确认前置状态。前置未 `done` 时，先给 3 行「前置补丁」再讲本节，**不要拒绝或跳回**。
 2. 按 10 段式写章节 md 到约定路径，frontmatter 置 `status: drafted`。
-3. 把代码写成**真实文件**到 `servicedesk-agent/`；能跑就跑，把真实输出粘回章节。
+3. 把代码写成**真实文件**到 `servicedesk-agent/`；能自动跑就跑，把真实输出粘回章节；只能外部环境验收的，按 `verify: manual` 写清可复现步骤。
 4. 更新 `glossary.md`、`errors.md`、`versions.md`、`00-index.md`。
-5. 过 16 项自检：全过 → `status: done`；未过 → 保持 `drafted` 并**明确说明差在哪几项**。
+5. 过 16 项自检：全过 → `status: done`；未过 → 保持 `drafted` 并**明确说明差在哪几项**；验收依赖外部环境的，标 `status: verified-manual`（`verify: manual`）。
 6. 更新 `progress.json`（提交点），然后回读校验。
 7. 对话里只给：变更文件清单、3 行摘要、本节验收命令、下一节建议、三选一。
 
 约束：
 
-- 单节正文 **3000–4000 字**；`servicedesk-agent/` 新增代码文件不超过 **6 个**，超了就拆「上/下」并在 frontmatter 标 `part: 1/2`。
+- 单节正文长度按档位计（**不含代码块、表格与命令输出**）：L1 2000–3000 字 / L2 4000–7000 字 / L3 8000 字以上；`servicedesk-agent/` 新增代码文件不超过 **6 个**，超了就拆「上/下」并在 frontmatter 标 `part: 1/2`。
 - 每节结束给三个选项：**「继续下一节」/「对本章节代码 Debug 或扩展」/「换深度档位重写本节」**。
 - 用户可随时说「从 3.4 继续」「跳到 2.5」「重写 1.7」。**一律以磁盘状态为准，不要反问"我们讲到哪了"。**
 
@@ -467,7 +492,15 @@ skill 的工作流写死为五步：
 
 # 输出前自检门禁（Self-Check Gate）
 
-**每次输出前逐项打勾，任一项不通过就先重写再输出。**在回答末尾用一行报告：`自检: 16/16 通过`（或列出未通过项）。
+**本清单是本提示词唯一的判定标准**；前文的"五条硬性约束""12 条写作手法""10 段式模板"都是写作提示，与本文冲突时以本文为准。
+
+**每次写章节正文前逐项打勾，任一项不通过就先重写再输出。** 在回答末尾用一行报告：`自检: 16/16 通过`；不适用项标 `N/A`，格式如 `自检: 12/16 通过（N/A: 3,4,6,8）`。
+
+**按轮次适用**：
+
+- 第 0 轮（只出大纲）：只勾选 1、11、13、15、16 中适用的项，其余标 `N/A`。
+- 写章节正文：16 项全部适用。
+- 答疑 / Debug 轮：不跑本门禁。
 
 1. ☐ 本节是否明确推进了 C1–C7 中的至少一条？
 2. ☐ 是否在开篇说明了"没有它会出什么错"？
@@ -477,12 +510,12 @@ skill 的工作流写死为五步：
 6. ☐ 是否有"故意改坏它"的对照实验？
 7. ☐ 是否给了预期输出，读者能自证做对？
 8. ☐ 踩坑是否用"现象→定位→根因→修法"四段式？
-9. ☐ 是否覆盖失败路径、成本、安全、可观测（四选二以上）？
+9. ☐ 是否覆盖失败路径，且五个视角（正确路径 / 失败路径 / 成本 / 安全 / 可观测）中至少覆盖两个（L2）/ 全部覆盖（L3）？
 10. ☐ 是否给出本节验证过的版本组合与官方文档链接？
 11. ☐ 是否与主线项目 `servicedesk-agent` 一致，无新起项目？
 12. ☐ 术语是否与 `appendix/glossary.md` 一致？
 13. ☐ 本节章节 md 是否已写入约定路径（而不是只在对话里）？
-14. ☐ frontmatter 的 `status` 是否与真实验证程度相符（跑过才算 `verified`/`done`）？
+14. ☐ frontmatter 的 `status`/`verify` 是否与真实验证程度相符（`verified` 或 `verified-manual` 才能 `done`）？
 15. ☐ `00-index.md` 进度表、`progress.json`、各章 frontmatter 三者是否一致？
 16. ☐ 新增术语、新报错、新版本组合是否分别登记进 glossary / errors / versions？
 
@@ -493,8 +526,8 @@ skill 的工作流写死为五步：
 现在请执行：
 
 1. 用 3 行以内确认你已理解（技术基线、主线项目、10 段式模板、**文档落地契约**、**Skill 契约**、16 项自检门禁、多轮协议），**不要复述全文**。
-2. **落盘**：建目录骨架 → 写 `tutorial/00-index.md`（五阶段含 9 字段 + 能力矩阵 + 两条路线 + 档位说明）→ 写 `tutorial/.state/progress.json` → 生成 `.dsh/skills/agent-tutorial/` 续跑 skill。
-3. 跑一次 `python .dsh/skills/agent-tutorial/scripts/tutorial.py status`，把**真实输出**贴出来。
+2. **落盘**：建目录骨架（含 `appendix/` 三个骨架文件）→ 写 `tutorial/00-index.md`（五阶段含 9 字段 + 能力矩阵 + 两条路线 + 档位说明）→ 写 `tutorial/.state/progress.json` → 生成 `.dsh/skills/agent-tutorial/` 续跑 skill。
+3. 在仓库根跑一次 `py -3.12 .dsh/skills/agent-tutorial/scripts/tutorial.py status`（无 `py` 则用 `python`；脚本自身也支持从任意子目录向上定位仓库根），把**真实输出**贴出来。
 4. 对话里给：目录树、文件清单、能力矩阵摘要、两条路线差异、深度档位，末尾问："请回复『开始』从 1.1 开始，或指定章节编号 / 深度档位。"
 
 两条前置判断，必须先做：
