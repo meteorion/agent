@@ -77,14 +77,116 @@ def _delay_seconds(payload: dict[str, Any]) -> float:
     return 0.0
 
 
-def _usage(payload: dict[str, Any]) -> dict[str, int]:
+def _usage(payload: dict[str, Any], content: str | None = None) -> dict[str, int]:
     prompt_tokens = estimate_prompt_tokens(payload["messages"])
-    completion_tokens = max(1, len(REPLY_TEXT) // 2)
+    body = REPLY_TEXT if content is None else content
+    completion_tokens = max(1, len(body) // 2) if body else 0
     return {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
     }
+
+
+# --------------------------- 采样参数（1.3b 用） ---------------------------
+#
+# 真实服务对采样参数的处理很复杂，这里只模拟两件**可观察**的事：
+#   max_tokens 不够 → 截断，finish_reason="length"
+#   stop 命中     → 提前结束，finish_reason="stop"
+# temperature / top_p / seed 不改变这具固定回答的内容，只原样接受。
+
+
+def _apply_limits(text: str, payload: dict[str, Any]) -> tuple[str, str]:
+    """按 max_tokens / stop 截断，返回 (正文, finish_reason)。"""
+    finish = "stop"
+
+    max_tokens = payload.get("max_tokens")
+    if isinstance(max_tokens, int) and max_tokens > 0:
+        # 粗略换算：中文 1 token ≈ 2 字符，只为了让截断点肉眼可见
+        limit = max_tokens * 2
+        if limit < len(text):
+            return text[:limit], "length"
+
+    stops = payload.get("stop")
+    if isinstance(stops, str):
+        stops = [stops]
+    if isinstance(stops, list):
+        cut = len(text)
+        for stop in stops:
+            if isinstance(stop, str) and stop:
+                position = text.find(stop)
+                if position != -1:
+                    cut = min(cut, position)
+        if cut < len(text):
+            return text[:cut], "stop"
+
+    return text, finish
+
+
+# --------------------- 结构化输出契约（1.4b 用） ---------------------
+#
+# 请求里带 response_format 时，mock 不再回固定文本，而是回一个工单 JSON。
+# 同时模拟真实服务对 strict schema 的两条硬性校验：
+#   1. 顶层必须 additionalProperties: false
+#   2. 每个 object 的所有属性都必须列进 required
+# 违反任一条 → 400，和 OpenAI 的 "Invalid schema for response_format" 同性质。
+
+
+_STRICT_ERROR = (
+    "response_format.json_schema 不合法：strict 模式要求每个 object 的"
+    " additionalProperties 为 false，且所有属性都出现在 required 里"
+)
+
+
+def _schema_problems(node: Any) -> list[str]:
+    """mock 的服务端校验。生产里这份逻辑由服务商执行，这里只是替身。
+
+    刻意不复用 src/servicedesk/llm/prompt_contract.strict_problems：
+    mock 要模拟"对方服务"的独立判断，共享实现会让测试变成自证。
+    """
+    problems: list[str] = []
+    if isinstance(node, dict):
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            if node.get("additionalProperties") is not False:
+                problems.append("additionalProperties")
+            required = set(node.get("required") or [])
+            if set(properties) - required:
+                problems.append("required")
+        for value in node.values():
+            problems.extend(_schema_problems(value))
+    elif isinstance(node, list):
+        for value in node:
+            problems.extend(_schema_problems(value))
+    return problems
+
+
+def _last_user_text(payload: dict[str, Any]) -> str:
+    for message in reversed(payload.get("messages", [])):
+        if message.get("role") == "user":
+            return str(message.get("content") or "")
+    return ""
+
+
+def _contract_completion(payload: dict[str, Any]) -> str:
+    text = _last_user_text(payload)
+    ticket: dict[str, Any] = {
+        "ticket_id": "T-1001",
+        "title": "VPN 连不上",
+        "summary": "从今天早上开始，公司 VPN 一直提示认证失败，重启客户端无效。",
+        "priority": "P1",
+        "category": "network",
+        "affected_system": "VPN 网关",
+        "reporter": "张伟",
+        "tags": ["vpn", "认证"],
+        "confidence": 0.82,
+        "needs_approval": False,
+        "created_at": None,
+    }
+    if "#betabad" in text:
+        # 故意多吐一个 schema 外的字段，用来演示客户端的强校验
+        ticket["severity"] = "high"
+    return json.dumps(ticket, ensure_ascii=False)
 
 
 # --------------------------- 假 embedding（1.7 用） ---------------------------
@@ -131,6 +233,7 @@ def build_embeddings(payload: dict[str, Any]) -> dict[str, Any]:
 _FAULT_LOCK = threading.Lock()
 _FAULTS: list[str] = []
 _STATE: dict[str, int] = {"requests": 0}
+_LAST: dict[str, Any] = {"payload": None}
 
 
 def queue_faults(*codes: str) -> None:
@@ -143,11 +246,19 @@ def clear_faults() -> None:
     with _FAULT_LOCK:
         _FAULTS.clear()
         _STATE["requests"] = 0
+        _LAST["payload"] = None
 
 
 def request_count() -> int:
     with _FAULT_LOCK:
         return _STATE["requests"]
+
+
+def last_payload() -> dict[str, Any] | None:
+    """最近一次请求体。1.3b 用它断言"采样参数确实发出去了"。"""
+    with _FAULT_LOCK:
+        payload = _LAST["payload"]
+        return dict(payload) if isinstance(payload, dict) else None
 
 
 def _count_request() -> None:
@@ -165,8 +276,12 @@ def build_completion(payload: dict[str, Any]) -> dict[str, Any]:
         content, tool_calls = _rag_answer(payload), []
     elif _has_tools(payload):
         content, tool_calls = _tool_turn(payload)
+    elif payload.get("response_format"):
+        content, tool_calls = _contract_completion(payload), []
     else:
         content, tool_calls = REPLY_TEXT, []
+
+    content, finish = _apply_limits(content, payload)
 
     message: dict[str, Any] = {"role": "assistant", "content": content}
     if tool_calls:
@@ -181,10 +296,10 @@ def build_completion(payload: dict[str, Any]) -> dict[str, Any]:
             {
                 "index": 0,
                 "message": message,
-                "finish_reason": "tool_calls" if tool_calls else "stop",
+                "finish_reason": "tool_calls" if tool_calls else finish,
             }
         ],
-        "usage": _usage(payload),
+        "usage": _usage(payload, content),
     }
 
 
@@ -299,13 +414,6 @@ def _is_rag_prompt(payload: dict[str, Any]) -> bool:
         "【资料】" in (message.get("content") or "")
         for message in payload.get("messages", [])
     )
-
-
-def _last_user_text(payload: dict[str, Any]) -> str:
-    for message in reversed(payload.get("messages", [])):
-        if message.get("role") == "user":
-            return str(message.get("content") or "")
-    return ""
 
 
 def _parse_context(text: str) -> list[tuple[int, str]]:
@@ -430,6 +538,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": f"JSON 解析失败: {exc}"}})
             return
 
+        with _FAULT_LOCK:
+            _LAST["payload"] = payload
+
         # 向量化请求不走 chat 的校验（它没有 messages）
         if path == "/v1/embeddings":
             self._send_json(200, build_embeddings(payload))
@@ -441,6 +552,19 @@ class _Handler(BaseHTTPRequestHandler):
                 400, {"error": {"message": problem, "type": "invalid_request_error"}}
             )
             return
+
+        # 1.4b：strict 模式下 response_format 的 schema 不合法，服务端直接 400
+        response_format = payload.get("response_format")
+        if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+            spec = response_format.get("json_schema") or {}
+            if spec.get("strict"):
+                schema = spec.get("schema")
+                if isinstance(schema, dict) and _schema_problems(schema):
+                    self._send_json(
+                        400,
+                        {"error": {"message": _STRICT_ERROR, "type": "invalid_request_error"}},
+                    )
+                    return
 
         delay = _delay_seconds(payload)
         if delay:

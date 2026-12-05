@@ -56,12 +56,23 @@ class Pricing:
     output_per_million: float
 
 
-# ⚠️ 示例价，不是报价单。上线前必须按所用模型的最新官网价目改写。
+# ⚠️ 示例价，不是报价单。上线前必须按所用模型的最新官网价目改写，
+# 并在注释里写清「最后核对日期」。表里没有的模型会静默落到
+# DEFAULT_PRICING —— 不报错、不告警，成本报表只是悄悄失准（1.3 §5.5）。
 PRICING: dict[str, Pricing] = {
     "gpt-4.1-mini": Pricing(0.30, 1.20),
     "mock-model": Pricing(0.30, 1.20),
 }
 DEFAULT_PRICING = Pricing(1.00, 3.00)
+
+
+def price_is_known(model: str) -> bool:
+    """这张价目表是否认识该模型。
+
+    成本报表该调用它：不认识就别假装算得准，要么打告警，
+    要么标 estimated=True 交给 5.7 的成本闸去兜底。
+    """
+    return model in PRICING
 
 
 def estimate_cost(usage: Usage, model: str) -> float:
@@ -93,6 +104,9 @@ class ChatResult:
     cost_cny: float
     model: str
     tool_calls: list[ToolCall] = field(default_factory=list)
+    # finish_reason 决定上层怎么看这段文本：stop 是正常说完，
+    # length 是被 max_tokens 截断了（1.3b），tool_calls 是要调工具（2.1）
+    finish_reason: str = "stop"
 
 
 @dataclass
@@ -101,6 +115,7 @@ class StreamChunk:
 
     delta: str = ""
     usage: Usage | None = None
+    finish_reason: str | None = None
 
 
 class LLMError(RuntimeError):
@@ -191,14 +206,37 @@ class RawLLMClient:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        stop: str | list[str] | None = None,
+        seed: int | None = None,
+        response_format: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> ChatResult:
-        """非流式调用：一次拿完整回答。传了 tools 就允许模型发起工具调用。"""
+        """非流式调用：一次拿完整回答。
+
+        采样参数一律「不传就不发」：不同服务商的默认值不同，
+        硬编码一个默认值会让"换模型后行为变了"变成一桩悬案（1.3b）。
+        `extra` 用来透传厂商专有字段（如 top_p、presence_penalty）。
+        """
         client = self._require()
         model = model or self._settings.llm_model
         payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if stop is not None:
+            payload["stop"] = stop
+        if seed is not None:
+            payload["seed"] = seed
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if extra:
+            payload.update(extra)
 
         response = await client.post("chat/completions", json=payload, headers=self._headers())
         data = self._raise_for_error(response)
@@ -206,9 +244,11 @@ class RawLLMClient:
         choices = data.get("choices") or []
         content = ""
         tool_calls: list[ToolCall] = []
+        finish_reason = "stop"
         if choices:
             message = choices[0].get("message") or {}
             content = message.get("content") or ""
+            finish_reason = str(choices[0].get("finish_reason") or "stop")
             for index, raw_call in enumerate(message.get("tool_calls") or []):
                 function = raw_call.get("function") or {}
                 tool_calls.append(
@@ -226,6 +266,7 @@ class RawLLMClient:
             cost_cny=estimate_cost(usage, model),
             model=model,
             tool_calls=tool_calls,
+            finish_reason=finish_reason,
         )
 
     async def stream(
@@ -234,6 +275,10 @@ class RawLLMClient:
         *,
         model: str | None = None,
         include_usage: bool = True,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        stop: str | list[str] | None = None,
+        seed: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
         """流式调用：逐块产出文本增量。
 
@@ -249,6 +294,14 @@ class RawLLMClient:
         }
         if include_usage:
             payload["stream_options"] = {"include_usage": True}
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if stop is not None:
+            payload["stop"] = stop
+        if seed is not None:
+            payload["seed"] = seed
 
         async with client.stream(
             "POST", "chat/completions", json=payload, headers=self._headers()
@@ -269,12 +322,16 @@ class RawLLMClient:
                 event = json.loads(data)
                 choices = event.get("choices") or []
                 delta = ""
+                finish_reason = None
                 if choices:
-                    delta = (choices[0].get("delta") or {}).get("content") or ""
+                    choice = choices[0]
+                    delta = (choice.get("delta") or {}).get("content") or ""
+                    finish_reason = choice.get("finish_reason")
                 raw_usage = event.get("usage")
 
-                if delta or raw_usage:
+                if delta or raw_usage or finish_reason:
                     yield StreamChunk(
                         delta=delta,
                         usage=Usage(**raw_usage) if raw_usage else None,
+                        finish_reason=finish_reason,
                     )

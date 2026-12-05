@@ -29,7 +29,9 @@ class Demo:
 DEMOS: list[Demo] = [
     Demo("scripts.async_demo", "1.2", "异步：并发 vs 串行", slow=True),
     Demo("scripts.llm_demo", "1.3", "亲手发一次 LLM 请求"),
+    Demo("scripts.sampling_demo", "1.3b", "采样参数与 token 计数"),
     Demo("scripts.ticket_demo", "1.4", "结构化输出与校验"),
+    Demo("scripts.prompt_contract_demo", "1.4b", "prompt 契约与 strict schema"),
     Demo("scripts.resilience_demo", "1.5", "重试与错误分层"),
     Demo("scripts.split_demo", "1.7", "切分策略"),
     Demo("scripts.rag_demo", "1.7", "检索与重排"),

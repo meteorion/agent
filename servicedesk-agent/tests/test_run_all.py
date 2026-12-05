@@ -1,7 +1,7 @@
 # file: tests/test_run_all.py
 """5.8 收尾：run_all 的清单必须与仓库真实文件一致。
 
-为什么需要这条测试：`run_all.py` 里手写了 35 个模块名。
+为什么需要这条测试：`run_all.py` 里手写了 37 个模块名。
 写错一个字母、或删掉一个 demo，它会在**发布前那条命令**上才报错。
 这条测试把它提前到单元测试里。
 """
@@ -37,8 +37,10 @@ def test_chapter_labels_are_unique_per_module() -> None:
 
 def test_chapter_labels_look_like_sections() -> None:
     for demo in DEMOS:
-        parts = demo.chapter.split(".")
-        assert len(parts) == 2 and all(part.isdigit() for part in parts), demo.chapter
+        head, _, tail = demo.chapter.partition(".")
+        # 允许 1.3b 这类补丁编号：主编号必须是数字，后缀可带一个小写字母
+        assert head.isdigit(), demo.chapter
+        assert tail.rstrip("b").isdigit() or tail.isdigit(), demo.chapter
 
 
 def test_descriptions_are_present() -> None:
@@ -67,5 +69,5 @@ def test_list_mode_with_fast_skips_slow(capsys: pytest.CaptureFixture[str]) -> N
 
 
 def test_expected_coverage() -> None:
-    """35 个 demo 覆盖 37 节里的 35 节（3.2/4.x 部分节共用或无需 demo）。"""
-    assert len(DEMOS) == 35
+    """37 个 demo 覆盖 39 节里的 37 节（3.2/4.x 部分节共用或无需 demo）。"""
+    assert len(DEMOS) == 37

@@ -15,6 +15,7 @@ dependencies = [
     "qdrant-client>=1.20.0",
     "ragas>=0.4.4",
     "structlog>=26.1.0",
+    "tiktoken>=0.14.0",
 ]
 
 # 开发依赖：不进生产环境。uv run 默认会加载 dev 组

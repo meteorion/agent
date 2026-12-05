@@ -1977,6 +1977,7 @@ dependencies = [
     { name = "qdrant-client" },
     { name = "ragas" },
     { name = "structlog" },
+    { name = "tiktoken" },
 ]
 
 [package.dev-dependencies]
@@ -1998,6 +1999,7 @@ requires-dist = [
     { name = "qdrant-client", specifier = ">=1.20.0" },
     { name = "ragas", specifier = ">=0.4.4" },
     { name = "structlog", specifier = ">=26.1.0" },
+    { name = "tiktoken", specifier = ">=0.14.0" },
 ]
 
 [package.metadata.requires-dev]
