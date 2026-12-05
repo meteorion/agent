@@ -282,3 +282,23 @@
 | blocker | 不通过就不许上线的检查项 | 5.8 |
 | 假检查 | 有名字有输出但不检查任何东西的检查（如读缓存结果） | 5.8 |
 | 演练（drill） | 用与上线相同的判定逻辑模拟某项失败 | 5.8 |
+| 采样参数（sampling params） | temperature / top_p / seed 等控制生成随机性的参数；不传就不发最安全 | 1.3b |
+| top_p（核采样） | 只从累计概率前 p 的候选词里采样，与 temperature 二选一调 | 1.3b |
+| seed | 随机种子；同厂商同版本下尽量复现，不保证跨厂商一致 | 1.3b |
+| max_tokens | 输出长度上限；撞上时 `finish_reason=length`，不报错 | 1.3b |
+| stop 序列 | 命中即停止生成的字符串，用于"只要第一段"这类省 token 的场景 | 1.3b |
+| finish_reason | 生成结束原因：stop / length / tool_calls / content_filter | 1.3b |
+| tokenizer | 把文本切成 token 的分词器；不同模型不通用 | 1.3b |
+| 编码（encoding） | tiktoken 的切分规则，如 o200k_base；换编码 token 数会变 | 1.3b |
+| 粗估 token | 不依赖 tokenizer 的近似计数；实测误差 6.7%~75%，只能卡预算 | 1.3b |
+| 上下文预算 | 窗口大小减去输出预留与系统开销，剩下的输入容量 | 1.3b |
+| 上下文裁剪（fit_messages） | 按 token 丢最旧消息，保留 system 与当前问题 | 1.3b |
+| 截断（truncation） | 输出撞上 max_tokens 被切断；唯一信号是 finish_reason=length | 1.3b |
+| prompt 契约 | 把"必须按这个形状输出"写进 schema，而不是只写在 prompt 里 | 1.4b |
+| strict 模式 | 要求每个 object 关闭 additionalProperties 且所有属性入 required | 1.4b |
+| JSON Schema | 描述 JSON 结构的标准；`required` / `additionalProperties` 是关键字段 | 1.4b |
+| response_format | 请求里指定输出格式的字段；json_schema 类型支持 strict | 1.4b |
+| few-shot | 在 messages 里给正例，让模型照着"长这样"输出 | 1.4b |
+| 契约违反（ContractViolation） | 输出不满足 schema；按 kind 分 not_json / extra_field / invalid | 1.4b |
+| 纠错回喂 | 把可读的违规原因追加成一条 user 消息再问一次 | 1.4b |
+| schema 深拷贝 | make_strict 必须返回新对象，避免污染工具调用用的同一份 schema | 1.4b |

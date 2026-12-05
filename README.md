@@ -1,6 +1,6 @@
 # 2026 AI Agent 零基础到生产级开发实战教程
 
-> 一套**能跑**的 Agent 工程课：37 节、5 个阶段、580 个测试、35 个可运行 demo。
+> 一套**能跑**的 Agent 工程课：39 节、5 个阶段、616 个测试、37 个可运行 demo。
 > 从"让一个 Agent 跑起来"讲到"敢把它放上线"。
 
 **不是概念科普，是逐节可验证的工程记录。** 每一节都有：可运行代码 → 真实输出 → 踩坑与修法 → 自检作业。
@@ -13,8 +13,8 @@
 
 | 目录 | 内容 |
 |---|---|
-| [`tutorial/`](tutorial/00-index.md) | 37 节教程 + 3 个附录（术语表 / 错误库 / 版本记录）+ 学习路径 |
-| [`servicedesk-agent/`](servicedesk-agent/) | 配套工程：136 个文件、580 个测试、35 个 demo，全部可运行 |
+| [`tutorial/`](tutorial/00-index.md) | 39 节教程 + 3 个附录（术语表 / 错误库 / 版本记录）+ 学习路径 |
+| [`servicedesk-agent/`](servicedesk-agent/) | 配套工程：143 个文件、616 个测试、37 个 demo，全部可运行 |
 
 教程里每一段输出都是**真跑出来的**；每个"踩坑"都带着当时的报错原文。
 
@@ -28,8 +28,8 @@
 cd servicedesk-agent
 uv sync                                   # 安装依赖
 
-uv run pytest -q                          # 580 个测试（约 50 秒）
-uv run python -m scripts.run_all --fast   # 35 个 demo + 测试（约 100 秒）
+uv run pytest -q                          # 616 个测试（约 50 秒）
+uv run python -m scripts.run_all --fast   # 37 个 demo + 测试（约 100 秒）
 ```
 
 `run_all --fast` 会跳过两个十几秒的慢 demo（异步演示、流式演示）。
@@ -54,7 +54,7 @@ uv run python -m scripts.run_all --fast   # 35 个 demo + 测试（约 100 秒�
 
 | 阶段 | 主题 | 产出 |
 |---|---|---|
-| **一 基础** | 异步、结构化输出、重试分层、工具调用、RAG、证据门 | 能跑的 Agent |
+| **一 基础** | 异步、结构化输出、重试分层、采样与 token 预算、prompt 契约、工具调用、RAG、证据门 | 能跑的 Agent |
 | **二 协议** | MCP 无状态改造、stdio Server、Streamable HTTP、MRTR + OAuth、适配器 | 可复用的工具服务 |
 | **三 编排** | 状态图、reducer、条件边、断点续跑、人工审批、流式、子图 | 可控的流程 |
 | **四 多 Agent** | 先量再拆、A2A、两种拓扑、双层记忆、上下文卫生、50 轮压测 | 可扩展的结构 |
@@ -120,7 +120,7 @@ servicedesk-agent/
 │   ├── obs/            W3C traceparent
 │   └── ops/            上线检查单
 ├── scripts/            35 个可运行 demo + mock LLM server + run_all
-├── tests/              580 个测试
+├── tests/              616 个测试
 ├── eval/baseline.json  指标基线（改它要走 review）
 └── .github/workflows/  CI：测试 + 评测门禁 + 报告归档
 ```

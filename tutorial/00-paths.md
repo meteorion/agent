@@ -1,6 +1,6 @@
 # 学习路径：两种读法，一套材料
 
-> 37 节、5 个阶段、约 **3,400 分钟**（57 小时）的完整工程课。
+> 39 节、5 个阶段、约 **3,565 分钟**（59 小时）的完整工程课。
 > 你可以按**新手顺序**从头读，也可以按**问题**直接跳。
 > 按目标选路线（求职速通 / 生产完整）见 [总目录的两条学习路线](00-index.md#两条学习路线)；本页只解决"怎么读"。
 
@@ -19,7 +19,7 @@
 
 ## 路径 A：线性通关
 
-### 阶段一 · 基础（约 640 分钟）
+### 阶段一 · 基础（约 805 分钟）
 
 目标是**让一个 Agent 真的能跑**。
 
@@ -28,7 +28,9 @@
 | [1.1 工程骨架](01-foundation/01-01-project-skeleton.md) | 目录、pyproject、可运行的入口 |
 | [1.2 async 模型](01-foundation/01-02-async-model.md) | 为什么 Agent 必须异步 |
 | [1.3 亲手发请求](01-foundation/01-03-raw-llm-request.md) | 不借 SDK，看清 HTTP 细节 |
+| [1.3b 采样与 token](01-foundation/01-03b-sampling-tokens.md) | 采样参数、token 计数与截断 |
 | [1.4 结构化输出](01-foundation/01-04-pydantic-structured-output.md) | pydantic 校验与重试 |
+| [1.4b prompt 契约](01-foundation/01-04b-prompt-contract.md) | strict schema 与纠错回喂 |
 | [1.5 韧性客户端](01-foundation/01-05-resilient-client.md) | 超时、重试与异常分层 |
 | [1.6 RAG 切分](01-foundation/01-06-rag-splitting.md) | 把文档切成检索友好的块 |
 | [1.7 RAG 检索](01-foundation/01-07-rag-embedding-retrieval.md) | embedding、向量库、检索与 rerank |
@@ -150,7 +152,7 @@
 
 ```powershell
 cd servicedesk-agent
-uv run python -m scripts.run_all          # 571 个测试 + 12 个 demo
+uv run python -m scripts.run_all          # 616 个测试 + 37 个 demo
 uv run python -m scripts.run_all --fast   # 跳过耗时 demo（15s / 3s 那种）
 ```
 
@@ -163,4 +165,4 @@ uv run python -m scripts.run_all --fast   # 跳过耗时 demo（15s / 3s 那种�
 - [术语表](appendix/glossary.md) —— 269 条，按章节编号
 - [错误案例库](appendix/errors.md) —— 138 条"现象 → 根因 → 修法"
 - [版本记录](appendix/versions.md) —— 每节的真实依赖版本与实测结论
-- [总目录](00-index.md) —— 37 节进度与一句话摘要
+- [总目录](00-index.md) —— 39 节进度与一句话摘要

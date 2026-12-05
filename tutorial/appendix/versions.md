@@ -42,3 +42,5 @@
 | 5.7 | 无新增依赖；新增 `resilience/resilience.py`（令牌桶 + 三态熔断 + 成本闸 + 降级链）；实测并发 10 请求只打下游 3 次、冷却后自动恢复；555 个用例全绿 | 2026-11-18 |
 | 5.8 | 无新增依赖；新增 `ops/launch_checklist.py`（10 自动 + 6 人工检查、演练开关）；实测自动项 10/10、人工未签字正确阻塞、三场景演练均被拦下；**M5 完成**；571 个用例全绿 | 2026-11-18 |
 | 收尾 | 全书体检（37 节 frontmatter / 修订记录 / produces / 链接全部通过；术语表去重 2 条）；新增 `tutorial/00-paths.md`（两种读法）与 `scripts/run_all.py`（一条命令跑 35 demo + 全部测试）；修掉 2.4/2.5 demo 里遗留的「旧版本号必须被拒」断言（2.7 dual-era 后不再成立）；580 个用例全绿 | 2026-11-18 |
+| 1.3b | 新增 **tiktoken 0.14.0**；新增 `llm/tokens.py`（精确计数 + 估算 + 预算裁剪）与 `scripts/{sampling_demo,real_smoke}.py`；mock 增加 `max_tokens`/`stop` 模拟与 `last_payload()`；实测粗估误差在 72 行真实文本上 mean 13.9% / p90 37.1% / max 58.3%；真实端点（qwen-plus）冒烟 97 token / 2.225s；616 个用例全绿 | 2026-12-05 |
+| 1.4b | 无新增依赖；新增 `llm/prompt_contract.py`（`make_strict` / `build_messages` / `validate_output` / `assert_finished`）与 `scripts/prompt_contract_demo.py`；mock 增加 strict schema 校验；实测 qwen-plus 兼容端点**两种 schema 都接受**（不执行 strict required 校验），已在 §7.3 如实记录；616 个用例全绿 | 2026-12-05 |

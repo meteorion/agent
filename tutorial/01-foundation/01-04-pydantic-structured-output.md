@@ -19,7 +19,7 @@ updated: "2026-11-17"
 
 ## 0. 本节导航
 
-**本节在链路中的位置**：1.3 拿到了 `choices[0].message.content`——一段**字符串**。本节把它变成**带类型的对象**。后面 2.1 的 Function Calling 要用本节的 `model_json_schema()`，1.5 的重试要用本节的 `repair_message`，6.x 入库更离不开它。
+**本节在链路中的位置**：1.3 拿到了 `choices[0].message.content`——一段**字符串**。本节把它变成**带类型的对象**。后面 **1.4b** 把这份模型变成请求里的 strict schema（防线往前提一层），2.1 的 Function Calling 要用本节的 `model_json_schema()`，1.5 的重试要用本节的 `repair_message`，入库更离不开它。
 
 **本节你将获得**
 
@@ -32,7 +32,7 @@ updated: "2026-11-17"
 **前置检查清单**
 
 - 1.1 的 `uv run python -m servicedesk` 通过。
-- 1.3 的 `uv run pytest` 是 15 passed。
+- 1.3 的 `uv run pytest` 全绿（当时是 15 passed；补了 1.3b 后是 29 passed）。
 
 **难度**：★★☆☆☆ ｜ **预计时长**：75 分钟 ｜ **本节费用**：**¥0**（纯本地，不调任何 LLM）
 
@@ -1101,7 +1101,8 @@ class Ticket(BaseModel):
 **已知限制（诚实记录）**
 
 - `repair_message` 把"P0 必须审批"这条规则**硬编码在字符串里**。模型或规则一变，这里就会不同步。更稳的做法是从模型定义里自动生成规则描述——留到阶段五做评估时再回头处理。
-- `$defs` 未展开，直接用于 OpenAI strict function calling 会失败。2.1 会实现 `inline_refs()`。
+- `$defs` 未展开，直接用于 OpenAI strict function calling 会失败。**1.4b** 会给出 `make_strict()` 把它改造成 strict 可用形态；2.1 再补 `inline_refs()`。
+- 本节的所有解析都是"收到文本之后"的补救。让模型"一开始就按契约输出"是 **1.4b** 的事。
 
 **延伸阅读**
 
@@ -1118,3 +1119,4 @@ class Ticket(BaseModel):
 - 2026-11-17 修正：`repair_message` 对 `missing` 类型不再打印整个对象（改为"（未提供）"）；去掉 pydantic 自动加的 `Value error, ` 前缀；demo 的成功/失败计数改为动态统计
 - 2026-11-17 补充：§6.1 正则截断、§6.2 错误信息长度（612 vs 279）均为实测数据
 - 2026-11-26 按 v3 提示词补齐 L2 深度：新增 §2.7 严格模型适用边界、§8 坑 4 不收敛与 2 轮预算、坑 5 日志脱敏与按错误类型分桶
+- 2026-12-05 衔接 1.4b：导航与「已知限制」补充 strict schema 的去向；前置检查从「15 passed」改为按 1.3b 后的实际计数

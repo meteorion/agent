@@ -149,3 +149,11 @@
 | 检查单永远绿，却频繁出事 | 自动检查只读缓存结果，不真跑 | 检查必须现场执行被测代码 | 5.8 |
 | 人工项设成 warning，等于没有 | 「回滚没演练」也能上线 | 关键人工项必须是 blocker | 5.8 |
 | 演练通过但上线失败 | 演练与上线用两套判定逻辑 | `overrides` 只替换结果，不改判定路径 | 5.8 |
+| `finish_reason=length`，输出戛然而止但不报错 | 撞上了 max_tokens 上限 | 调大 max_tokens 或分段；检查 prompt 是否要求过多 | 1.3b |
+| 换模型后 token 总数少了，账单却没降 | 编码换了（cl100k→o200k），同时单价也变了 | 同时记录 model 与 encoding，单独拉对比曲线 | 1.3b |
+| 粗估 token 与实际差 30% 以上 | 业务文本含口语/URL/代码，估算公式失准 | 预算闸改用 count_message_tokens；未知模型估算法乘 1.3 安全系数 | 1.3b |
+| `ValueError: 'qwen-plus' 没有对应的 tiktoken 编码` | 该模型不在编码表里，tiktoken 数不准 | 改用 estimate_tokens 并标注估算，或接入该模型 tokenizer | 1.3b |
+| `Invalid schema for response_format ... additionalProperties is required` | schema 没做 strict 改造 | 用 make_strict 递归补 additionalProperties 与 required | 1.4b |
+| 本地和兼容端点都不报错，换 OpenAI 才 400 | 兼容端点没执行 strict 校验 | 启动自检 strict 可用性；客户端 validate_output 必须保留 | 1.4b |
+| 嵌套对象里的多余字段没被拦住 | make_strict 只改了顶层，没递归 $defs | 递归 walk 全部 object；测试用嵌套模型钉住 | 1.4b |
+| `Extra inputs are not permitted` 但不说哪个字段 | pydantic 的 extra_forbidden 报错不含字段名 | 先自行检查 set(data)-allowed，给出具体字段 | 1.4b |

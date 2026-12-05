@@ -78,6 +78,22 @@
       ]
     },
     {
+      "id": "1.3b",
+      "title": "采样参数、token 计数与「被截断的输出」",
+      "stage": 1,
+      "file": "01-foundation/01-03b-sampling-tokens.md",
+      "depends_on": [
+        "1.3"
+      ],
+      "difficulty": 3,
+      "minutes": 75,
+      "milestone": "M1",
+      "verifies": "能说清 temperature/seed/max_tokens/stop 各自解决什么，并用真实 tokenizer 校准成本",
+      "produces": [
+        "src/servicedesk/llm/tokens.py"
+      ]
+    },
+    {
       "id": "1.4",
       "title": "用 pydantic v2 把一段文字变成结构化数据",
       "stage": 1,
@@ -91,6 +107,22 @@
       "verifies": "喂多余字段/缺字段的 JSON，给出可读纠错而非崩溃",
       "produces": [
         "src/servicedesk/models/ticket.py"
+      ]
+    },
+    {
+      "id": "1.4b",
+      "title": "prompt 契约：让模型「必须」按这个形状输出",
+      "stage": 1,
+      "file": "01-foundation/01-04b-prompt-contract.md",
+      "depends_on": [
+        "1.4"
+      ],
+      "difficulty": 3,
+      "minutes": 90,
+      "milestone": "M1",
+      "verifies": "同一份 pydantic 模型；能生成 strict schema、拦住越界字段、把纠错提示回喂",
+      "produces": [
+        "src/servicedesk/llm/prompt_contract.py"
       ]
     },
     {

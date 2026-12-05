@@ -21,7 +21,9 @@ python .dsh/skills/agent-tutorial/scripts/tutorial.py set 3.4 done
 | 1.1 | 从空目录建立可运行的工程骨架 | ● done | ★☆☆☆☆ | 45min | M1 | [01-01-project-skeleton.md](01-foundation/01-01-project-skeleton.md) |
 | 1.2 | 用「点餐叫号」理解 async：Agent 为什么必须异步 | ● done | ★★☆☆☆ | 75min | M1 | [01-02-async-model.md](01-foundation/01-02-async-model.md) |
 | 1.3 | 不借 SDK，亲手发一次 LLM 请求 | ● done | ★★★☆☆ | 90min | M1 | [01-03-raw-llm-request.md](01-foundation/01-03-raw-llm-request.md) |
+| 1.3b | 采样参数、token 计数与「被截断的输出」 | ● done | ★★★☆☆ | 75min | M1 | [01-03b-sampling-tokens.md](01-foundation/01-03b-sampling-tokens.md) |
 | 1.4 | 用 pydantic v2 把一段文字变成结构化数据 | ● done | ★★☆☆☆ | 75min | M1 | [01-04-pydantic-structured-output.md](01-foundation/01-04-pydantic-structured-output.md) |
+| 1.4b | prompt 契约：让模型「必须」按这个形状输出 | ● done | ★★★☆☆ | 90min | M1 | [01-04b-prompt-contract.md](01-foundation/01-04b-prompt-contract.md) |
 | 1.5 | 给 LLM 客户端装上超时、重试与异常分层 | ● done | ★★★☆☆ | 90min | M1 | [01-05-resilient-client.md](01-foundation/01-05-resilient-client.md) |
 | 1.6 | 基础 RAG（一）：把文档切成检索友好的块 | ● done | ★★☆☆☆ | 75min | M1 | [01-06-rag-splitting.md](01-foundation/01-06-rag-splitting.md) |
 | 1.7 | 基础 RAG（二）：embedding、向量库与检索 | ● done | ★★★☆☆ | 100min | M1 | [01-07-rag-embedding-retrieval.md](01-foundation/01-07-rag-embedding-retrieval.md) |
@@ -69,11 +71,9 @@ python .dsh/skills/agent-tutorial/scripts/tutorial.py set 3.4 done
 
 ## 阶段范围与能力矩阵
 
-## 阶段范围与能力矩阵
-
 | 阶段 | In-Scope | Out-Scope | 关键难点 |
 |---|---|---|---|
-| 一 · 基建（1A：1.1–1.5 / 1B：1.6–1.8） | uv/工程结构；async 心智模型；httpx；LLM API（HTTP+JSON、SSE、token 计费）；pydantic v2；重试/限流/退避；RAG（切分、embedding、向量库、检索、rerank、引用与幻觉） | 多轮记忆 → 阶段四；Agent 循环决策 → 阶段三 | 异步是"不阻塞"不是"更快"；token 预算；chunk 大小与召回率权衡 |
+| 一 · 基建（1A：1.1–1.5 / 1B：1.6–1.8） | uv/工程结构；async 心智模型；httpx；LLM API（HTTP+JSON、SSE、token 计费、采样参数、strict 结构化输出）；pydantic v2；重试/限流/退避；RAG（切分、embedding、向量库、检索、rerank、引用与幻觉） | 多轮记忆 → 阶段四；Agent 循环决策 → 阶段三 | 异步是"不阻塞"不是"更快"；token 预算与截断；chunk 大小与召回率权衡 |
 | 二 · 协议 | Function Calling 进阶；MCP 2025-11-25 → 2026-07-28 迁移；三原语；Serverless | A2A → 阶段四 | 无状态后跨调用状态放哪；工具数量爆炸 |
 | 三 · 编排 | LangGraph v1 状态图、Checkpointer、interrupt、子图、流式 | 多 Agent 拓扑 → 阶段四 | 什么才是真状态；Reducer 覆盖；Checkpoint 与业务库一致性 |
 | 四 · 多 Agent | A2A；何时才真的需要多 Agent；Supervisor/Handoff；双层记忆；上下文污染 | 评估与上线 → 阶段五 | 上下文污染；记忆写入噪声；多 Agent 调试 |
@@ -84,6 +84,8 @@ python .dsh/skills/agent-tutorial/scripts/tutorial.py set 3.4 done
 | 能力 | 主覆盖节 | 验收方式 |
 |---|---|---|
 | C1 工程骨架 | 1.1、1.3 | auto |
+| C1b 采样与 token 预算 | 1.3b | auto |
+| C1c 结构化输出契约 | 1.4、1.4b | auto |
 | C2 RAG 链路与失效点 | 1.6、1.7、1.8 | auto |
 | C3 无状态 MCP Server | 2.3、2.4、2.5 | auto |
 | C4 Checkpointer 断点续跑 | 3.4 | manual（真杀进程） |
@@ -93,8 +95,8 @@ python .dsh/skills/agent-tutorial/scripts/tutorial.py set 3.4 done
 
 ## 两条学习路线
 
-- **路线 A「求职速通」**：M1 → M2 → M3 → M5，跳过阶段四（4.1–4.7），共 30 节，约 2,750 分钟（46 小时）。适合以面试 / 转岗为目标、需要一条讲得完整的项目主线。
-- **路线 B「生产完整」**：M1 → M5 全量，共 37 节，约 3,400 分钟（57 小时）。适合要把系统真正上线的人。
+- **路线 A「求职速通」**：M1 → M2 → M3 → M5，跳过阶段四（4.1–4.7），共 32 节，约 2,915 分钟（49 小时）。适合以面试 / 转岗为目标、需要一条讲得完整的项目主线。
+- **路线 B「生产完整」**：M1 → M5 全量，共 39 节，约 3,565 分钟（59 小时）。适合要把系统真正上线的人。
 
 > 两条路线的课时均由各节 `minutes` 求和得出，不是估算。
 >
