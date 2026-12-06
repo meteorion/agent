@@ -22,8 +22,16 @@ build/
 *.log
 *.sqlite
 *.sqlite-journal
+# 注意：*.jsonl 原本用于挡 demo 运行产物，但评测集也是 .jsonl —— 必须显式放行，
+# 否则新克隆缺 dataset.jsonl，EvalGateCli 直接跑不起来（2026-12-06 实际踩到）
 *.jsonl
+!servicedesk-agent-java/eval/*.jsonl
 eval-report.json
+
+# 工具 / 编辑器产物
+.claude/
+.acl-recovery/
+.obsidian/
 
 # IDE / 系统
 .idea/
