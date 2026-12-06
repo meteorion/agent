@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!--
+    parent 不是"某个库"，而是 Spring Boot 的 BOM 入口：
+    它把 spring-boot-dependencies 整张版本清单导入进来，
+    所以本文件下面几乎看不到 <version>。删掉它，每个依赖都得自己写版本。
+  -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.2.0</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>com.example</groupId>
+  <artifactId>servicedesk-agent-java</artifactId>
+  <version>0.1.0</version>
+  <name>servicedesk-agent-java</name>
+  <description>企业 IT 工单智能体 —— Java 版主线项目（M1 试点）</description>
+
+  <properties>
+    <java.version>21</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- 不由 Spring Boot BOM 管理的依赖，版本必须自己写在这里（1.3b 的教学点） -->
+    <jtokkit.version>1.1.0</jtokkit.version>
+    <!-- 阶段三：状态图编排（社区项目，非 LangChain 官方，API 与 Python 版不同名） -->
+    <langgraph4j.version>1.8.7</langgraph4j.version>
+  </properties>
+
+  <dependencies>
+    <!-- 核心容器 + 自动配置 + 日志（Logback）。不含 Web，1.1 先做最小可运行体。 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter</artifactId>
+    </dependency>
+
+    <!-- Jakarta Bean Validation：用注解把"配置写错"变成"启动即失败"。 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-validation</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- 1.3b：真正的 BPE 分词器（cl100k / o200k）。不在 Boot BOM 里，所以上面写了版本属性。 -->
+    <dependency>
+      <groupId>com.knuddels</groupId>
+      <artifactId>jtokkit</artifactId>
+      <version>${jtokkit.version}</version>
+    </dependency>
+
+    <!--
+      1.4：Jackson 3。注意 groupId 是 tools.jackson，不是 com.fasterxml.jackson！
+      Boot 4.2 的 BOM 管理它，所以这里不写版本。
+    -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+
+    <!-- 3.1：LangGraph4j（不在 Boot BOM 里，版本写在 properties） -->
+    <dependency>
+      <groupId>org.bsc.langgraph4j</groupId>
+      <artifactId>langgraph4j-core</artifactId>
+      <version>${langgraph4j.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!-- 打可执行 jar：mvn package 之后能 java -jar 直接跑 -->
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>

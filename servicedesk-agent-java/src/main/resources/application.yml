@@ -1,0 +1,25 @@
+# Spring Boot 标准键
+spring:
+  application:
+    name: servicedesk-agent-java
+  main:
+    banner-mode: off
+
+# 本项目自己的配置：前缀 servicedesk 对应 AppProperties 的 @ConfigurationProperties
+servicedesk:
+  name: 企业IT工单智能体
+  model:
+    provider: mock          # 1.1 还没有真实模型，先用 mock 占位
+    name: mock-chat
+    max-tokens: 1024
+  timeout: 30s              # 可以写 30s / 500ms / PT30S，Spring 会转成 Duration
+  max-retries: 3
+  budget:
+    per-request-cny: 0.02
+    daily-cny: 5.00
+
+# 日志：本项目包打开 INFO，别用 root=DEBUG 刷屏
+logging:
+  level:
+    root: WARN
+    com.example.servicedesk: INFO

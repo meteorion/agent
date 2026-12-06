@@ -1,0 +1,30 @@
+name: eval
+
+# 5.4：评测门禁。指标回退 → 流水线红。
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: 单元测试（含评测门禁用例）
+        working-directory: servicedesk-agent-java
+        run: mvn -B -ntp test
+
+      - name: 评测门禁（有回退即失败）
+        working-directory: servicedesk-agent-java
+        run: |
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/cp.txt
+          java -cp "target/classes:$(cat target/cp.txt)" \
+            com.example.servicedesk.devtools.EvalGateCli
